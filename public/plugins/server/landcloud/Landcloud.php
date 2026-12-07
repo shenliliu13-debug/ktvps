@@ -180,9 +180,14 @@ class Landcloud
             ];
         } catch (\Throwable $e) {
             $message = trim(preg_replace('/[\x00-\x1f\x7f]/', ' ', (string)$e->getMessage()));
+            if ($message !== '' && (strpos($message, '不一致') !== false || strpos($message, '套餐') !== false)) {
+                $message = '套餐不一致';
+            } else {
+                $message = '续费信息读取失败，请稍后重试或联系管理员';
+            }
             return [
                 'status' => 400,
-                'msg' => $message !== '' ? substr($message, 0, 240) : '续费周期价格读取失败',
+                'msg' => $message,
             ];
         }
     }
