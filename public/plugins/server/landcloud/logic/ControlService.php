@@ -18,12 +18,18 @@ final class ControlService
 
     public function detail($hostId, $clientId)
     {
-        $context = $this->context($hostId, $clientId);
-        $service = $this->service($context, 10);
-        $this->syncHost($context, $service);
+        $context = $this->context($hostId, $clientId, true);
+        $provisioned = !empty($context['operation'])
+            && $context['operation']['state'] === 'delivered'
+            && (string)$context['service_id'] !== '';
+        $service = [];
+        if ($provisioned) {
+            $service = $this->service($context, 10);
+            $this->syncHost($context, $service);
+        }
         $plan = $context['plan'];
         $delivery = $context['delivery'];
-        $hostName = empty($service['_degraded'])
+        $hostName = $provisioned && empty($service['_degraded'])
             ? $this->nativeServiceIdentifier($service['id'] ?? '')
             : '';
         if ($hostName === '') {
@@ -33,7 +39,9 @@ final class ControlService
             ? (function_exists('aes_password_decode')
                 ? (string)aes_password_decode((string)$delivery['password_encrypted']) : '')
             : '';
-        $addresses = $service['addresses'];
+        $addresses = $provisioned && isset($service['addresses']) && is_array($service['addresses'])
+            ? $service['addresses']
+            : [];
         $ips = [];
         foreach ($addresses as $address) {
             foreach ($address['ips'] as $ip) {
@@ -56,7 +64,7 @@ final class ControlService
             'additional_ip' => implode(';', array_slice($ips, 1)),
             'dedicatedip' => $ips ? $ips[0] : '',
             'assignedips' => implode(';', array_slice($ips, 1)),
-            'power_status' => $this->powerStatus($service),
+            'power_status' => $provisioned ? $this->powerStatus($service) : 'pending',
             'model_config' => [
                 'id' => 1,
                 'name' => (string)($plan['name'] ?? ''),
@@ -444,7 +452,14 @@ final class ControlService
 
     public function status($hostId, $clientId)
     {
-        $context = $this->context($hostId, $clientId);
+        $context = $this->context($hostId, $clientId, true);
+        if (empty($context['operation']) || $context['operation']['state'] !== 'delivered'
+            || (string)$context['service_id'] === '') {
+            return [
+                'status' => 'pending',
+                'desc' => $this->pendingStatusText($context['operation']),
+            ];
+        }
         $this->pollControl($context);
         $service = $this->service($context, 2);
         $this->syncHost($context, $service);
@@ -464,7 +479,7 @@ final class ControlService
 
     public function remoteInfo($hostId, $clientId)
     {
-        $context = $this->context($hostId, $clientId);
+        $context = $this->context($hostId, $clientId, true);
         $delivery = $context['delivery'];
         $ip = $delivery ? (string)$delivery['ip'] : '';
         return [
@@ -561,7 +576,15 @@ final class ControlService
 
     public function autoRenewStatus($hostId, $clientId)
     {
-        $context = $this->context($hostId, $clientId);
+        $context = $this->context($hostId, $clientId, true);
+        if (empty($context['operation']) || $context['operation']['state'] !== 'delivered'
+            || (string)$context['service_id'] === '') {
+            return [
+                'status' => 0,
+                'cancel_at_period_end' => 0,
+                'known' => false,
+            ];
+        }
         $service = $this->service($context, 5);
         return [
             'status' => $service['auto_renew_enabled'] ? 1 : 0,
@@ -626,7 +649,7 @@ final class ControlService
         ];
     }
 
-    private function context($hostId, $clientId)
+    private function context($hostId, $clientId, $allowIncomplete = false)
     {
         $hostId = (int)$hostId;
         $clientId = (int)$clientId;
@@ -647,10 +670,16 @@ final class ControlService
             ->where('client_id', $clientId)->find();
         $operation = Db::name('module_landcloud_operation')->where('host_id', $hostId)->find();
         $delivery = Db::name('module_landcloud_delivery')->where('host_id', $hostId)->find();
-        if (!$purchase || !$operation || $operation['state'] !== 'delivered') {
+        if (!$allowIncomplete
+            && (!$purchase || !$operation || $operation['state'] !== 'delivered')) {
             throw new \DomainException('实例尚未完成开通');
         }
-        $plan = json_decode((string)$purchase['plan_snapshot'], true);
+        $plan = $purchase
+            ? json_decode((string)$purchase['plan_snapshot'], true)
+            : null;
+        if (!is_array($plan)) {
+            $plan = json_decode((string)($mapping['plan_snapshot'] ?? ''), true);
+        }
         if (!is_array($plan)) {
             throw new \DomainException('产品配置异常，请联系管理员');
         }
@@ -662,9 +691,25 @@ final class ControlService
             'operation' => $operation,
             'delivery' => $delivery,
             'plan' => $plan,
-            'service_id' => (string)$operation['upstream_service_id'],
+            'service_id' => $operation ? (string)$operation['upstream_service_id'] : '',
             'client' => call_user_func($this->clientFactory, (int)$mapping['server_id']),
         ];
+    }
+
+    private function pendingStatusText($operation)
+    {
+        $state = is_array($operation) ? (string)($operation['state'] ?? '') : '';
+        $code = is_array($operation) ? (string)($operation['last_code'] ?? '') : '';
+        if ($state === 'uncertain' || $code === 'SUBMIT_UNCONFIRMED') {
+            return '开通结果核对中';
+        }
+        if (in_array($state, ['ready', 'submitting', 'processing'], true)) {
+            return '开通处理中';
+        }
+        if ($state === 'failed_confirmed') {
+            return '开通失败';
+        }
+        return '等待开通';
     }
 
     private function service(array $context, $ttl)
