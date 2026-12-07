@@ -24,7 +24,11 @@ final class DeliveryCredentials
         }
 
         $port = 0;
-        if (preg_match('/\bSSH\s*:\s*([0-9]{1,5})\b/i', $note, $match)) {
+        if (preg_match(
+            '/\bSSH(?:\s*(?:端口|port))?\s*[:：=]\s*([0-9]{1,5})\b/iu',
+            $note,
+            $match
+        )) {
             $candidate = (int)$match[1];
             if ($candidate >= 1 && $candidate <= 65535) {
                 $port = $candidate;
