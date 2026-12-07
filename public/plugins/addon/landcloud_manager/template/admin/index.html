@@ -1,8 +1,8 @@
-<link rel="stylesheet" href="/plugins/addon/landcloud_manager/template/admin/manager.css?v=20261204-direct-native-v1">
+<link rel="stylesheet" href="/plugins/addon/landcloud_manager/template/admin/manager.css?v=20261207-update-v1">
 <div id="landcloud-manager">
   <header class="lc-header">
     <div>
-      <h1>KT产品对接 <span class="lc-version">v0.7.12</span></h1>
+      <h1>KT产品对接 <span id="lc-module-version" class="lc-version">v0.7.13</span></h1>
     </div>
     <a id="lc-server-settings" class="lc-link" href="#">配置接口</a>
   </header>
@@ -131,5 +131,51 @@
       </table>
     </div>
   </section>
+
+  <section id="lc-update-card" class="lc-card lc-update-card" aria-labelledby="lc-update-title">
+    <div class="lc-section-heading">
+      <div>
+        <h2 id="lc-update-title">模块更新</h2>
+        <p>后台每 30 分钟自动检测 GitHub 新版本；检测到更新后只提示，不会自动覆盖模块。</p>
+      </div>
+      <span id="lc-update-source" class="lc-tag">检测中</span>
+    </div>
+    <div class="lc-update-grid">
+      <div>
+        <small>当前版本</small>
+        <strong id="lc-update-current">v0.7.13</strong>
+      </div>
+      <div>
+        <small>最新版本</small>
+        <strong id="lc-update-latest">尚未检测</strong>
+      </div>
+      <div>
+        <small>最后检测</small>
+        <strong id="lc-update-checked">尚未检测</strong>
+      </div>
+    </div>
+    <p id="lc-update-status" class="lc-status" role="status" aria-live="polite">正在读取模块版本…</p>
+    <div class="lc-update-actions">
+      <button id="lc-update-check" class="lc-button lc-button-secondary" type="button">立即检测</button>
+      <button id="lc-update-apply" class="lc-button lc-button-primary" type="button" disabled>升级模块</button>
+    </div>
+    <div class="lc-manual-update">
+      <div>
+        <h3>手动上传安装包</h3>
+        <p>适用于 GitHub 暂时无法访问时，使用已经审核的 ZIP 安装包更新或修复模块。</p>
+      </div>
+      <div class="lc-manual-update-controls">
+        <label class="lc-file-picker" for="lc-update-package">
+          <span>选择安装包</span>
+          <small id="lc-update-filename">尚未选择文件</small>
+        </label>
+        <input id="lc-update-package" type="file" accept=".zip,application/zip,application/x-zip-compressed">
+        <button id="lc-update-upload" class="lc-button lc-button-primary" type="button" disabled>上传并安装</button>
+      </div>
+      <p id="lc-update-upload-status" class="lc-manual-update-status" role="status">
+        仅超级管理员可操作，安装包最大 50 MB。
+      </p>
+    </div>
+  </section>
 </div>
-<script src="/plugins/addon/landcloud_manager/template/admin/manager.js?v=20261204-direct-native-v1"></script>
+<script src="/plugins/addon/landcloud_manager/template/admin/manager.js?v=20261207-update-v1"></script>

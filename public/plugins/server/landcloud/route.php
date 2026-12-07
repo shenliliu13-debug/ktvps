@@ -56,4 +56,8 @@ Route::group(DIR_ADMIN . '/v1/landcloud', function () {
     Route::get('server/:server_id/probe', '\\server\\landcloud\\controller\\admin\\OverviewController@probe');
     Route::get('expiry/inventory', '\\server\\landcloud\\controller\\admin\\ExpiryController@inventory');
     Route::get('expiry/check/:host_id', '\\server\\landcloud\\controller\\admin\\ExpiryController@check');
+    Route::get('version', '\\server\\landcloud\\controller\\admin\\UpdateController@version');
+    Route::get('update/check', '\\server\\landcloud\\controller\\admin\\UpdateController@check');
+    Route::post('update/apply', '\\server\\landcloud\\controller\\admin\\UpdateController@apply');
+    Route::post('update/upload', '\\server\\landcloud\\controller\\admin\\UpdateController@upload');
 })->middleware(\app\http\middleware\CheckAdmin::class);

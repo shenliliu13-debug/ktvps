@@ -13,7 +13,10 @@
     rows: [],
     groupsLoadedFor: 0,
     expiryBusy: false,
-    expiryStopRequested: false
+    expiryStopRequested: false,
+    updateBusy: false,
+    updatePending: null,
+    updateCheckedAt: 0
   };
   var el = function (id) { return document.getElementById('lc-' + id); };
   var serverSelect = el('server-select');
@@ -36,6 +39,18 @@
   var expiryStatus = el('expiry-status');
   var expiryRows = el('expiry-rows');
   var expiryTableWrap = el('expiry-table-wrap');
+  var moduleVersion = el('module-version');
+  var updateSource = el('update-source');
+  var updateCurrent = el('update-current');
+  var updateLatest = el('update-latest');
+  var updateChecked = el('update-checked');
+  var updateStatus = el('update-status');
+  var updateCheck = el('update-check');
+  var updateApply = el('update-apply');
+  var updatePackage = el('update-package');
+  var updateFilename = el('update-filename');
+  var updateUpload = el('update-upload');
+  var updateUploadStatus = el('update-upload-status');
 
   el('server-settings').href = '/' + adminRoot + '/server.htm';
 
@@ -144,6 +159,167 @@
   function expiryMessage(text, kind) {
     expiryStatus.textContent = text;
     expiryStatus.className = 'lc-status' + (kind ? ' is-' + kind : '');
+  }
+
+  function updateMessage(text, kind) {
+    updateStatus.textContent = text;
+    updateStatus.className = 'lc-status' + (kind ? ' is-' + kind : '');
+  }
+
+  function formatUpdateTime(seconds) {
+    var value = Number(seconds || 0);
+    if (!value) return '尚未检测';
+    return new Date(value * 1000).toLocaleString('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      hour12: false
+    });
+  }
+
+  function setModuleVersion(version) {
+    var text = version ? 'v' + version : '版本未知';
+    moduleVersion.textContent = text;
+    updateCurrent.textContent = text;
+  }
+
+  function renderUpdateCheck(data) {
+    state.updatePending = data;
+    state.updateCheckedAt = Number(data.checked_at || Math.floor(Date.now() / 1000));
+    setModuleVersion(data.current);
+    updateLatest.textContent = data.version ? 'v' + data.version : '未知';
+    updateChecked.textContent = formatUpdateTime(state.updateCheckedAt);
+    updateSource.textContent = data.source === 'release'
+      ? 'GitHub Release'
+      : (data.source === 'tag' ? 'GitHub Tag' : '已检测');
+    updateSource.className = 'lc-tag ' + (data.upgrade ? 'is-warn' : 'is-good');
+    updateApply.disabled = !data.upgrade;
+    if (data.upgrade) {
+      updateMessage(
+        '发现新版本 v' + data.version + '（当前 v' + data.current + '）。升级前会校验安装包、备份当前模块，失败时自动回滚。',
+        'success'
+      );
+    } else {
+      updateMessage('当前已是最新版本 v' + data.current + '。', 'success');
+    }
+    if (data.warning) {
+      updateMessage(
+        '本次 GitHub 检测失败，显示上次结果：' + data.warning
+          + '。最后检测时间 ' + formatUpdateTime(state.updateCheckedAt) + '。',
+        'error'
+      );
+    }
+  }
+
+  function checkUpdates(force) {
+    if (state.updateBusy) return Promise.resolve();
+    state.updateBusy = true;
+    updateCheck.disabled = true;
+    updateCheck.textContent = '检测中…';
+    updateCheck.setAttribute('aria-busy', 'true');
+    updateMessage(force ? '正在向 GitHub 检测新版本…' : '正在自动检测新版本…');
+    return api('update/check' + (force ? '?force=1' : ''))
+      .then(renderUpdateCheck)
+      .catch(function (error) {
+        state.updatePending = null;
+        updateApply.disabled = true;
+        updateSource.textContent = '检测失败';
+        updateSource.className = 'lc-tag is-bad';
+        updateMessage(errorMessage(error), 'error');
+      })
+      .finally(function () {
+        state.updateBusy = false;
+        updateCheck.disabled = false;
+        updateCheck.textContent = '立即检测';
+        updateCheck.removeAttribute('aria-busy');
+      });
+  }
+
+  function applyUpdate() {
+    var pending = state.updatePending;
+    if (!pending || !pending.upgrade || state.updateBusy) return;
+    if (!window.confirm('确认升级到 v' + pending.version + '？升级前会备份两个 KT 模块目录，失败时自动回滚。')) {
+      return;
+    }
+    state.updateBusy = true;
+    updateApply.disabled = true;
+    updateCheck.disabled = true;
+    updateMessage('正在下载、校验、备份并升级，请勿关闭页面…');
+    api('update/apply', 'POST', {}).then(function (data) {
+      setModuleVersion(data.version);
+      updateLatest.textContent = 'v' + data.version;
+      updateSource.textContent = '升级完成';
+      updateSource.className = 'lc-tag is-good';
+      updateMessage(
+        '升级完成：v' + data.version + '。已保留最近 ' + data.backup_retention + ' 份备份，请刷新后台页面。',
+        'success'
+      );
+    }).catch(function (error) {
+      updateApply.disabled = false;
+      updateMessage(errorMessage(error) + ' 当前模块已回滚或保持不变。', 'error');
+    }).finally(function () {
+      state.updateBusy = false;
+      updateCheck.disabled = false;
+    });
+  }
+
+  function uploadUpdate() {
+    var file = updatePackage.files && updatePackage.files[0];
+    if (!file || state.updateBusy) return;
+    if (!/\.zip$/i.test(file.name)) {
+      updateUploadStatus.textContent = '请选择 .zip 安装包。';
+      updateUploadStatus.className = 'lc-manual-update-status is-error';
+      return;
+    }
+    if (file.size > 52428800) {
+      updateUploadStatus.textContent = '安装包不能超过 50 MB。';
+      updateUploadStatus.className = 'lc-manual-update-status is-error';
+      return;
+    }
+    if (!window.confirm('确认安装“' + file.name + '”？系统会先备份两个模块目录，失败时自动回滚。')) {
+      return;
+    }
+    state.updateBusy = true;
+    updateUpload.disabled = true;
+    updatePackage.disabled = true;
+    updateUploadStatus.className = 'lc-manual-update-status';
+    updateUploadStatus.textContent = '正在上传、校验、备份并安装，请勿关闭页面…';
+    var body = new FormData();
+    body.append('package', file);
+    var headers = {
+      Accept: 'application/json',
+      'X-Requested-With': 'XMLHttpRequest'
+    };
+    var jwt = window.localStorage ? window.localStorage.getItem('backJwt') : '';
+    if (jwt) headers.Authorization = 'Bearer ' + jwt;
+    fetch('/' + adminRoot + '/v1/landcloud/update/upload', {
+      method: 'POST',
+      headers: headers,
+      credentials: 'same-origin',
+      body: body
+    }).then(function (response) {
+      return response.json().catch(function () {
+        return { status: response.status, msg: '后台响应无效（HTTP ' + response.status + '）' };
+      });
+    }).then(function (payload) {
+      if (!payload || payload.status !== 200) {
+        throw new Error(payload && payload.msg ? payload.msg : '安装失败');
+      }
+      setModuleVersion(payload.data.version);
+      updateLatest.textContent = 'v' + payload.data.version;
+      updateSource.textContent = '安装完成';
+      updateSource.className = 'lc-tag is-good';
+      updateUploadStatus.textContent = '安装完成：v' + payload.data.version
+        + (payload.data.same_version ? '（同版本修复）' : '')
+        + '。已保留最近 ' + payload.data.backup_retention + ' 份备份，请刷新后台页面。';
+      updateUploadStatus.className = 'lc-manual-update-status is-ready';
+      updateMessage('手动安装完成：v' + payload.data.version + '，请刷新后台页面。', 'success');
+    }).catch(function (error) {
+      updateUploadStatus.textContent = errorMessage(error) + ' 当前模块已回滚或保持不变。';
+      updateUploadStatus.className = 'lc-manual-update-status is-error';
+    }).finally(function () {
+      state.updateBusy = false;
+      updateUpload.disabled = !(updatePackage.files && updatePackage.files[0]);
+      updatePackage.disabled = false;
+    });
   }
 
   function formatExpiry(value) {
@@ -761,8 +937,30 @@
     expiryStop.disabled = true;
     expiryMessage('正在停止，等待当前这台查询结束后不会继续请求下一台。');
   });
+  updateCheck.addEventListener('click', function () { checkUpdates(true); });
+  updateApply.addEventListener('click', applyUpdate);
+  updatePackage.addEventListener('change', function () {
+    var file = updatePackage.files && updatePackage.files[0];
+    updateFilename.textContent = file ? file.name : '尚未选择文件';
+    updateUpload.disabled = !file;
+    updateUploadStatus.className = 'lc-manual-update-status';
+    updateUploadStatus.textContent = file
+      ? '确认后将校验 ZIP、备份当前模块并安装。'
+      : '仅超级管理员可操作，安装包最大 50 MB。';
+  });
+  updateUpload.addEventListener('click', uploadUpdate);
   loadOptions().catch(function (error) {
     queryButton.hidden = true;
     message(errorMessage(error), 'error');
+  });
+  checkUpdates(false);
+  window.setInterval(function () {
+    if (!document.hidden) checkUpdates(false);
+  }, 30 * 60 * 1000);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden
+      && Math.floor(Date.now() / 1000) - state.updateCheckedAt >= 30 * 60) {
+      checkUpdates(false);
+    }
   });
 }());
