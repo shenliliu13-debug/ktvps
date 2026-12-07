@@ -138,6 +138,12 @@ class Landcloud
             if (($task['state'] ?? '') === 'delivered') {
                 return ['status' => 200, 'msg' => '续费已确认，到期时间已同步'];
             }
+            if (($task['state'] ?? '') === 'failed_confirmed') {
+                return ['status' => 400, 'msg' => '续费异常，请联系管理员处理'];
+            }
+            if (($task['state'] ?? '') === 'manual_review') {
+                return ['status' => 400, 'msg' => '续费待核实，请联系管理员处理'];
+            }
             return ['status' => 200, 'msg' => '续费已到账，正在处理并自动核对'];
         } catch (\Throwable $e) {
             return [

@@ -169,6 +169,7 @@ class RenewalService
             ->whereIn('state', [
                 'awaiting_native',
                 'manual_review',
+                'failed_confirmed',
                 'ready',
                 'submitting',
                 'processing',
@@ -189,6 +190,9 @@ class RenewalService
                 } elseif ($allowNetwork && $this->canReconcileCalendarMonth($row)) {
                     $this->reconcileCalendarMonth((int)$id);
                     $row = $this->row((int)$id);
+                } elseif ($allowNetwork && $row['state'] === 'failed_confirmed') {
+                    $this->reconcileConfirmedFailure((int)$id);
+                    $row = $this->row((int)$id);
                 }
                 if ($allowNetwork
                     && in_array($row['state'], ['ready', 'submitting', 'processing', 'uncertain'], true)) {
@@ -200,6 +204,30 @@ class RenewalService
             }
         }
         return $handled;
+    }
+
+    /**
+     * A downstream-paid renewal can be rejected by the supplier because its
+     * wallet is empty. An administrator may later renew the supplier service
+     * manually. Pulling the host then closes the local task from read-only
+     * supplier evidence without submitting another renewal.
+     */
+    private function reconcileConfirmedFailure($id)
+    {
+        $row = $this->row((int)$id);
+        if ($row['state'] !== 'failed_confirmed') {
+            return;
+        }
+        $snapshot = $this->payload($row);
+        try {
+            $service = $this->gateway($snapshot)->service((string)$snapshot['upstream_service_id']);
+            $decision = RenewalRules::classifyService($snapshot, $service);
+        } catch (\Throwable $e) {
+            return;
+        }
+        if ($decision['state'] === 'delivered') {
+            $this->completeFromReadOnly((int)$id, $decision['confirmed_expiry']);
+        }
     }
 
     private function canReconcileCalendarMonth(array $row)
@@ -654,6 +682,7 @@ class RenewalService
 
     public function tick()
     {
+        $adopted = $this->adoptRecentPaidRenewals($this->now() - 7 * 86400);
         $awaiting = $this->table()->whereIn('state', ['awaiting_native', 'manual_review'])
             ->where(function ($query) {
                 $query->where('state', 'awaiting_native')->whereOr(function ($legacy) {
@@ -687,7 +716,42 @@ class RenewalService
                 $this->mark((int)$id, 'uncertain', 'LOCAL_RETRY_REQUIRED', $this->now() + 300);
             }
         }
-        return count($awaiting) + count($ids);
+        return $adopted + count($awaiting) + count($ids);
+    }
+
+    /**
+     * Native IDCsmart auto-renewal can mark the local renewal paid without
+     * emitting the regular order_paid hook. Adopt only recent paid renewal
+     * items that have no durable module task yet, so an out-of-band historical
+     * renewal is never submitted again.
+     */
+    private function adoptRecentPaidRenewals($since)
+    {
+        try {
+            $items = $this->renewalItems()
+                ->join('order o', 'o.id=i.order_id')
+                ->join('addon_idcsmart_renew r', 'r.id=i.rel_id')
+                ->leftJoin('module_landcloud_renewal m', 'm.item_id=i.id')
+                ->where('o.status', 'Paid')
+                ->where('o.pay_time', '>=', (int)$since)
+                ->where('r.status', 'Completed')
+                ->whereNull('m.id')
+                ->order('i.id', 'asc')
+                ->field('i.*')
+                ->select()->toArray();
+        } catch (\Throwable $e) {
+            return 0;
+        }
+        $count = 0;
+        foreach ($items as $item) {
+            try {
+                $this->seedPaidItem((int)$item['order_id'], $item);
+                $count++;
+            } catch (\Throwable $e) {
+                error_log('LandCloud paid auto-renewal requires local reconciliation.');
+            }
+        }
+        return $count;
     }
 
     public function latest($id)

@@ -12,7 +12,7 @@ class LandcloudManager extends Plugin
         'title' => 'KT产品对接',
         'description' => '导入供应商套餐为 IDCsmart 原生商品，并管理采购、交付、续费和到期核对。',
         'author' => 'Local integration',
-        'version' => '0.7.23',
+        'version' => '0.7.24',
     ];
 
     public function install()

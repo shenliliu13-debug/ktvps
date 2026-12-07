@@ -576,32 +576,44 @@ final class ControlService
 
     public function autoRenewStatus($hostId, $clientId)
     {
-        $context = $this->context($hostId, $clientId, true);
-        if (empty($context['operation']) || $context['operation']['state'] !== 'delivered'
-            || (string)$context['service_id'] === '') {
-            return [
-                'status' => 0,
-                'cancel_at_period_end' => 0,
-                'known' => false,
-            ];
+        $this->context($hostId, $clientId, true);
+        try {
+            $status = (int)Db::name('addon_idcsmart_renew_auto')
+                ->where('host_id', (int)$hostId)
+                ->value('status');
+        } catch (\Throwable $e) {
+            throw new \DomainException('原生自动续费功能不可用，请检查续费插件');
         }
-        $service = $this->service($context, 5);
         return [
-            'status' => $service['auto_renew_enabled'] ? 1 : 0,
-            'cancel_at_period_end' => $service['cancel_at_period_end'] ? 1 : 0,
-            'known' => empty($service['_degraded']),
+            'status' => $status === 1 ? 1 : 0,
+            'cancel_at_period_end' => 0,
+            'known' => true,
         ];
     }
 
     public function autoRenew($hostId, $enabled, $clientId)
     {
         $context = $this->context($hostId, $clientId);
+        // IDCsmart remains the billing authority. Keep the supplier-side
+        // auto-renew disabled so the same period cannot be renewed twice.
         $result = $context['client']->autoRenewal(
             $context['service_id'],
-            (bool)$enabled,
+            false,
             $this->idempotencyKey('auto-renew')
         );
         $this->cacheService($context['host']['id'], $result['service'], 2);
+        try {
+            Db::transaction(function () use ($hostId, $enabled) {
+                $table = Db::name('addon_idcsmart_renew_auto');
+                $table->where('host_id', (int)$hostId)->delete();
+                $table->insert([
+                    'host_id' => (int)$hostId,
+                    'status' => (bool)$enabled ? 1 : 0,
+                ]);
+            });
+        } catch (\Throwable $e) {
+            throw new \DomainException('原生自动续费设置失败，请稍后重试');
+        }
         return $result;
     }
 
