@@ -141,6 +141,90 @@ class RenewalService
         return count($items);
     }
 
+    /**
+     * Finish local native-renewal adoption and perform one bounded upstream
+     * step for each paid item in an order.
+     */
+    public function reconcileOrder($orderId, $allowNetwork)
+    {
+        $ids = $this->table()->where('order_id', (int)$orderId)
+            ->whereIn('state', [
+                'awaiting_native',
+                'manual_review',
+                'ready',
+                'submitting',
+                'processing',
+                'uncertain',
+            ])
+            ->order('id', 'asc')->column('id');
+        return $this->reconcileRows($ids, $allowNetwork);
+    }
+
+    public function reconcileHost($hostId, $allowNetwork)
+    {
+        $ids = $this->table()->where('host_id', (int)$hostId)
+            ->whereIn('state', [
+                'awaiting_native',
+                'manual_review',
+                'ready',
+                'submitting',
+                'processing',
+                'uncertain',
+            ])
+            ->order('id', 'asc')->column('id');
+        return $this->reconcileRows($ids, $allowNetwork);
+    }
+
+    private function reconcileRows(array $ids, $allowNetwork)
+    {
+        $handled = 0;
+        foreach ($ids as $id) {
+            try {
+                $row = $this->row((int)$id);
+                if ($this->canSynchronizeNative($row)) {
+                    $row = $this->synchronizeNative((int)$id);
+                } elseif ($allowNetwork && $this->canReconcileCalendarMonth($row)) {
+                    $this->reconcileCalendarMonth((int)$id);
+                    $row = $this->row((int)$id);
+                }
+                if ($allowNetwork
+                    && in_array($row['state'], ['ready', 'submitting', 'processing', 'uncertain'], true)) {
+                    $this->step((int)$id);
+                }
+                $handled++;
+            } catch (\Throwable $e) {
+                error_log('LandCloud renewal reconciliation will retry.');
+            }
+        }
+        return $handled;
+    }
+
+    private function canReconcileCalendarMonth(array $row)
+    {
+        return $row['state'] === 'manual_review'
+            && (string)$row['last_code'] === 'UPSTREAM_EXPIRY_CHANGED'
+            && (int)$row['expected_expiry'] > 0
+            && (int)$row['attempts'] > 0
+            && (int)$row['submitted_at'] > 0;
+    }
+
+    private function reconcileCalendarMonth($id)
+    {
+        $row = $this->row((int)$id);
+        $snapshot = $this->payload($row);
+        try {
+            $decision = RenewalRules::classifyService(
+                $snapshot,
+                $this->gateway($snapshot)->service((string)$snapshot['upstream_service_id'])
+            );
+        } catch (\Throwable $e) {
+            return;
+        }
+        if ($decision['state'] === 'delivered') {
+            $this->completeFromReadOnly((int)$id, $decision['confirmed_expiry']);
+        }
+    }
+
     public function adoptNative($hostId, $orderId = 0)
     {
         $hostId = (int)$hostId;
@@ -255,12 +339,12 @@ class RenewalService
     {
         $id = (int)$id;
         $row = $this->row($id);
-        if ($row['state'] !== 'awaiting_native') {
+        if (!$this->canSynchronizeNative($row)) {
             return $row;
         }
         return Db::transaction(function () use ($id) {
             $row = $this->table()->where('id', $id)->lock(true)->find();
-            if (!$row || $row['state'] !== 'awaiting_native') {
+            if (!$row || !$this->canSynchronizeNative($row)) {
                 return $row ?: $this->row($id);
             }
             $snapshot = $this->payload($row);
@@ -273,11 +357,16 @@ class RenewalService
             $periodDays = $this->periodDays($mapping);
             $before = (int)$delivery['expires_at'];
             $expected = (int)$host['due_time'];
-            if ((int)$native['new_billing_cycle_time'] !== $periodDays * 86400
-                || $expected <= $before
-                || $expected - $before !== $periodDays * 86400) {
+            if ((int)$native['new_billing_cycle_time'] !== $periodDays * 86400) {
                 $this->mark($id, 'manual_review', 'NATIVE_EXPIRY_CONFLICT');
                 return $this->row($id);
+            }
+            if ($expected <= $before || $expected - $before !== $periodDays * 86400) {
+                $expected = $this->restoreNativeExpiry($row, $before, $periodDays);
+                if ($expected < 1) {
+                    $this->mark($id, 'manual_review', 'NATIVE_EXPIRY_CONFLICT');
+                    return $this->row($id);
+                }
             }
             $other = $this->table()->where('host_id', (int)$row['host_id'])
                 ->where('id', '<>', $id)->where('state', '<>', 'delivered')->lock(true)->find();
@@ -286,7 +375,7 @@ class RenewalService
                 return $this->row($id);
             }
             $snapshot['expected_expiry'] = $expected;
-            $this->table()->where('id', $id)->where('state', 'awaiting_native')->update([
+            $this->table()->where('id', $id)->whereIn('state', ['awaiting_native', 'manual_review'])->update([
                 'expected_expiry' => $expected,
                 'payload' => json_encode($snapshot, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                 'state' => 'ready',
@@ -296,6 +385,47 @@ class RenewalService
             ]);
             return $this->row($id);
         });
+    }
+
+    /**
+     * Only adopt manual-review rows created by the old pull regression. A real
+     * upstream conflict remains unchanged and still requires an administrator.
+     */
+    private function canSynchronizeNative(array $row)
+    {
+        if ($row['state'] === 'awaiting_native') {
+            return true;
+        }
+        return $row['state'] === 'manual_review'
+            && (string)$row['last_code'] === 'NATIVE_EXPIRY_CONFLICT'
+            && (int)$row['expected_expiry'] === 0
+            && (int)$row['attempts'] === 0
+            && (int)$row['submitted_at'] === 0;
+    }
+
+    /**
+     * Recover due_time if a legacy upstream pull moved it backwards. The paid
+     * native renewal and original delivery expiry are both immutable evidence.
+     */
+    private function restoreNativeExpiry(array $row, $before, $periodDays)
+    {
+        $order = Db::name('order')->where('id', (int)$row['order_id'])->find();
+        $paidAt = (int)($order['pay_time'] ?? 0);
+        if ($paidAt < 1) {
+            return 0;
+        }
+        $expected = $before > $paidAt
+            ? $before + $periodDays * 86400
+            : $paidAt + $periodDays * 86400;
+        if ($expected <= $before
+            || ($before > $paidAt && $expected - $before !== $periodDays * 86400)) {
+            return 0;
+        }
+        Db::name('host')->where('id', (int)$row['host_id'])->update([
+            'due_time' => $expected,
+            'update_time' => $this->now(),
+        ]);
+        return $expected;
     }
 
     public function step($id, $force = false)
@@ -373,11 +503,28 @@ class RenewalService
                     $this->finishToken($id, $token, 'manual_review', 'RENEWAL_RESPONSE_CONFLICT');
                     return;
                 }
-                $this->finishToken($id, $token, 'processing', 'RENEWAL_ACCEPTED', [
+                $decision = RenewalRules::classifyService($snapshot, $accepted['service']);
+                $acceptedIds = [
                     'upstream_request_id' => (string)$accepted['request_id'],
                     'upstream_task_id' => (string)$accepted['task_id'],
                     'next_at' => $this->now() + 30,
-                ]);
+                ];
+                if ($decision['state'] === 'delivered') {
+                    $this->finishToken($id, $token, 'processing', 'RENEWAL_ACCEPTED', $acceptedIds);
+                    $this->completeFromReadOnly($id, $decision['confirmed_expiry']);
+                    return;
+                }
+                if (in_array($decision['state'], ['failed_confirmed', 'manual_review'], true)) {
+                    $this->finishToken(
+                        $id,
+                        $token,
+                        $decision['state'],
+                        $decision['code'],
+                        $acceptedIds
+                    );
+                    return;
+                }
+                $this->finishToken($id, $token, 'processing', 'RENEWAL_ACCEPTED', $acceptedIds);
             } catch (\Throwable $e) {
                 if (RenewalRules::confirmedRejection($e)) {
                     $this->finishToken($id, $token, 'failed_confirmed', 'UPSTREAM_REJECTED');
@@ -468,7 +615,8 @@ class RenewalService
             $snapshot = $this->payload($row);
             $this->authority($row, true);
             $expected = (int)$snapshot['expected_expiry'];
-            if (abs((int)$confirmedExpiry - $expected) > RenewalRules::EXPIRY_TOLERANCE) {
+            if ((int)$confirmedExpiry < $expected
+                || (int)$confirmedExpiry - $expected > RenewalRules::MAX_CALENDAR_MONTH_EXTRA) {
                 $this->mark($id, 'manual_review', 'FINAL_EXPIRY_CONFLICT');
                 return;
             }
@@ -479,12 +627,14 @@ class RenewalService
                 $this->mark($id, 'manual_review', 'LOCAL_DELIVERY_CHANGED');
                 return;
             }
+            $confirmedExpiry = (int)$confirmedExpiry;
             Db::name('module_landcloud_delivery')->where('host_id', (int)$row['host_id'])
-                ->update(['expires_at' => $expected]);
-            // Native IDCsmart already owns host.due_time. Set the same confirmed
-            // value here for replay safety; never move it backwards on uncertainty.
+                ->update(['expires_at' => $confirmedExpiry]);
+            // Native IDCsmart owns the paid period. Align the final local expiry
+            // with the confirmed upstream value when calendar-month billing adds
+            // at most one day beyond the advertised 30-day period.
             Db::name('host')->where('id', (int)$row['host_id'])->update([
-                'due_time' => $expected,
+                'due_time' => $confirmedExpiry,
                 'update_time' => $this->now(),
             ]);
             $this->table()->where('id', $id)->update([
@@ -501,7 +651,17 @@ class RenewalService
 
     public function tick()
     {
-        $awaiting = $this->table()->where('state', 'awaiting_native')->order('id')->limit(20)->column('id');
+        $awaiting = $this->table()->whereIn('state', ['awaiting_native', 'manual_review'])
+            ->where(function ($query) {
+                $query->where('state', 'awaiting_native')->whereOr(function ($legacy) {
+                    $legacy->where('state', 'manual_review')
+                        ->where('last_code', 'NATIVE_EXPIRY_CONFLICT')
+                        ->where('expected_expiry', 0)
+                        ->where('attempts', 0)
+                        ->where('submitted_at', 0);
+                });
+            })
+            ->order('id')->limit(20)->column('id');
         foreach ($awaiting as $id) {
             try {
                 $this->synchronizeNative((int)$id);

@@ -108,6 +108,11 @@ final class ControlService
         if (!$host) {
             throw new \DomainException('产品实例不存在');
         }
+        // A legacy paid renewal may still be waiting because the native add-on
+        // completed after this module's order_paid listener. Pulling information
+        // is an explicit admin action, so use it to repair and advance that task
+        // before refreshing read-only fields.
+        RenewalRuntime::reconcileHost((int)$hostId);
         $context = $this->context((int)$hostId, (int)$host['client_id']);
         $this->refreshCredentials($context);
         $detail = $this->detail((int)$hostId, (int)$host['client_id']);
@@ -429,20 +434,25 @@ final class ControlService
     private function syncHost(array $context, array $service)
     {
         $updates = [];
+        $renewalPending = Db::name('module_landcloud_renewal')
+            ->where('host_id', (int)$context['host']['id'])
+            ->where('state', '<>', 'delivered')
+            ->find();
         $hostName = empty($service['_degraded'])
             ? $this->nativeHostName($service['name'] ?? '')
             : '';
         if ($hostName !== '' && $hostName !== (string)$context['host']['name']) {
             $updates['name'] = $hostName;
         }
-        if (in_array($service['status'], ['active', 'grace'], true)
+        if (!$renewalPending
+            && in_array($service['status'], ['active', 'grace'], true)
             && (int)$service['expires_at'] > 0) {
             $updates['due_time'] = (int)$service['expires_at'];
         }
         if ($context['host']['status'] === 'Pending' && $service['status'] === 'active') {
             $updates['status'] = 'Active';
         }
-        if ($context['delivery'] && (int)$service['expires_at'] > 0) {
+        if (!$renewalPending && $context['delivery'] && (int)$service['expires_at'] > 0) {
             Db::name('module_landcloud_delivery')->where('host_id', (int)$context['host']['id'])
                 ->update(['expires_at' => (int)$service['expires_at']]);
         }

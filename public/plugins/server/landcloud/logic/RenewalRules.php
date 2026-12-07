@@ -5,6 +5,7 @@ namespace server\landcloud\logic;
 class RenewalRules
 {
     const EXPIRY_TOLERANCE = 60;
+    const MAX_CALENDAR_MONTH_EXTRA = 86400;
 
     public static function classifyService(array $snapshot, array $service)
     {
@@ -37,6 +38,13 @@ class RenewalRules
         $expected = (int)($snapshot['expected_expiry'] ?? 0);
         if ($expected < 1 || $expected <= $before) {
             return self::decision('manual_review', 'LOCAL_EXPIRY_INVALID');
+        }
+        if ($expiresAt >= $expected
+            && $expiresAt - $expected <= self::MAX_CALENDAR_MONTH_EXTRA) {
+            if ($status === 'active') {
+                return self::decision('delivered', 'UPSTREAM_RENEWED', $expiresAt);
+            }
+            return self::decision('processing', 'UPSTREAM_REACTIVATION_PENDING');
         }
         if (abs($expiresAt - $expected) <= self::EXPIRY_TOLERANCE) {
             if ($status === 'active') {
