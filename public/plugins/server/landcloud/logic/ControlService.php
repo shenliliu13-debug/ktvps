@@ -108,6 +108,8 @@ final class ControlService
         if (!$host) {
             throw new \DomainException('产品实例不存在');
         }
+        $context = $this->context((int)$hostId, (int)$host['client_id']);
+        $this->refreshCredentials($context);
         $detail = $this->detail((int)$hostId, (int)$host['client_id']);
         $additional = trim((string)$detail['additional_ip']);
         return [
@@ -517,22 +519,52 @@ final class ControlService
     {
         $credentials = $context['client']->credentials($context['service_id']);
         $password = (string)($credentials['password'] ?? '');
-        if ($password === '' || !function_exists('aes_password_encode')) {
-            return;
+        $delivery = $context['delivery'];
+        if (!$delivery) {
+            throw new \DomainException('交付资料需管理员核实');
         }
+
+        $parsed = DeliveryCredentials::fromNote($credentials['delivery_note'] ?? '');
+        $ip = $parsed['host'] !== '' ? $parsed['host'] : (string)$delivery['ip'];
+        $username = $parsed['username'] !== '' ? $parsed['username'] : (string)$delivery['username'];
+        $port = $parsed['port'] > 0 ? $parsed['port'] : (int)$delivery['port'];
+        if (!filter_var($ip, FILTER_VALIDATE_IP) || $port < 1 || $port > 65535) {
+            throw new \DomainException('交付资料需管理员核实');
+        }
+
         $now = time();
+        $update = [
+            'ip' => $ip,
+            'username' => $username,
+            'port' => $port,
+            'delivery_note' => sprintf('SSH 登录：%s@%s:%d', $username, $ip, $port),
+        ];
+        if ($password !== '') {
+            if (!function_exists('aes_password_encode')) {
+                throw new \RuntimeException('原生凭证加密组件不可用');
+            }
+            $update['password_encrypted'] = aes_password_encode($password);
+        }
         Db::name('module_landcloud_delivery')->where('host_id', (int)$context['host']['id'])
-            ->update([
-                'password_encrypted' => aes_password_encode($password),
-            ]);
-        NativeConnection::write(
-            (int)$context['host']['id'],
-            (string)$context['delivery']['ip'],
-            (int)$context['delivery']['port'],
-            (string)$context['delivery']['username'],
-            $password,
-            $now
-        );
+            ->update($update);
+
+        if (function_exists('aes_password_encode') && function_exists('aes_password_decode')) {
+            $nativePassword = $password;
+            if ($nativePassword === '') {
+                $nativePassword = (string)aes_password_decode((string)$delivery['password_encrypted']);
+            }
+            NativeConnection::write(
+                (int)$context['host']['id'],
+                $ip,
+                $port,
+                $username,
+                $nativePassword,
+                $now
+            );
+        } else {
+            Db::name('host_addition')->where('host_id', (int)$context['host']['id'])
+                ->update(['port' => $port, 'update_time' => $now]);
+        }
     }
 
     private function powerStatus(array $service)

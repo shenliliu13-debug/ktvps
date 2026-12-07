@@ -46,7 +46,7 @@ final class AdminHostView
                 self::field('IP数量', 'ip_num', (string)(int)($ip['ip_num'] ?? 0), true),
                 self::field('IP地址', 'ip', (string)($ip['dedicate_ip'] ?? '')),
                 self::field('附加IP', 'additional_ip', (string)($ip['assign_ip'] ?? '')),
-                self::field('端口', 'port', (string)(int)($addition['port'] ?? 22)),
+                self::field('端口', 'port', (string)(int)($addition['port'] ?? 22), true),
             ],
         ]];
     }
@@ -72,13 +72,6 @@ final class AdminHostView
                 throw new \InvalidArgumentException('实例密码格式无效');
             }
             $addition['password'] = $password;
-        }
-        if (array_key_exists('port', $input)) {
-            $port = (int)$input['port'];
-            if ($port < 1 || $port > 65535) {
-                throw new \InvalidArgumentException('端口必须为 1 至 65535');
-            }
-            $addition['port'] = $port;
         }
         if ($addition) {
             (new HostAdditionModel())->hostAdditionSave($hostId, $addition);

@@ -530,25 +530,15 @@ class PurchaseService
             }
         }
         $note = (string)($credentials['delivery_note'] ?? '');
-        if ($ip === '' && preg_match('/\bHost\s*:\s*([^\s;,]+)/i', $note, $match)
-            && filter_var($match[1], FILTER_VALIDATE_IP)) {
-            $ip = $match[1];
+        $parsed = DeliveryCredentials::fromNote($note);
+        if ($ip === '' && $parsed['host'] !== '') {
+            $ip = $parsed['host'];
         }
         if ($ip === '') {
             throw new \DomainException('上游尚未返回连接 IP');
         }
-        $username = 'root';
-        if (preg_match('/\b(?:user|username)\s*:\s*([^\s;,]+)/i', $note, $match)
-            && preg_match('/^[A-Za-z0-9._-]{1,64}$/D', $match[1])) {
-            $username = $match[1];
-        }
-        $port = 22;
-        if (preg_match('/\bSSH\s*:\s*([0-9]{1,5})\b/i', $note, $match)) {
-            $candidatePort = (int)$match[1];
-            if ($candidatePort >= 1 && $candidatePort <= 65535) {
-                $port = $candidatePort;
-            }
-        }
+        $username = $parsed['username'] !== '' ? $parsed['username'] : 'root';
+        $port = $parsed['port'] > 0 ? $parsed['port'] : 22;
         $password = $credentials['password'];
         if ($password !== null && (!is_string($password) || strlen($password) > 1024)) {
             throw new \DomainException('上游连接密码格式异常');
