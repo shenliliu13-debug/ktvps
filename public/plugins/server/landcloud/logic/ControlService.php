@@ -1,0 +1,555 @@
+<?php
+namespace server\landcloud\logic;
+
+use think\facade\Cache;
+use think\facade\Db;
+
+/** Adapts LandCloud service operations to IDCsmart's native server-detail contract. */
+final class ControlService
+{
+    public function detail($hostId, $clientId)
+    {
+        $context = $this->context($hostId, $clientId);
+        $service = $this->service($context, 10);
+        $this->syncHost($context, $service);
+        $plan = $context['plan'];
+        $delivery = $context['delivery'];
+        $password = $delivery
+            ? (function_exists('aes_password_decode')
+                ? (string)aes_password_decode((string)$delivery['password_encrypted']) : '')
+            : '';
+        $addresses = $service['addresses'];
+        $ips = [];
+        foreach ($addresses as $address) {
+            foreach ($address['ips'] as $ip) {
+                if (filter_var($ip, FILTER_VALIDATE_IP)) {
+                    $ips[] = $ip;
+                }
+            }
+        }
+        if (!$ips && $delivery && filter_var($delivery['ip'], FILTER_VALIDATE_IP)) {
+            $ips[] = $delivery['ip'];
+        }
+        $location = trim((string)($plan['location'] ?? ''));
+        $bw = $this->bandwidthValue($plan['bandwidth'] ?? '');
+        $image = $this->systemImage();
+        $custom = [];
+        if ($delivery && trim((string)$delivery['delivery_note']) !== '') {
+            $custom[] = [
+                'name' => '交付说明',
+                'type' => 'textarea',
+                'value' => (string)$delivery['delivery_note'],
+            ];
+        }
+        return [
+            'order_id' => (int)$context['host']['order_id'],
+            'domain' => (string)$context['host']['name'],
+            'domainstatus' => (string)$context['host']['status'],
+            'ip' => $ips ? $ips[0] : '',
+            'additional_ip' => implode(';', array_slice($ips, 1)),
+            'dedicatedip' => $ips ? $ips[0] : '',
+            'assignedips' => implode(';', array_slice($ips, 1)),
+            'power_status' => $this->powerStatus($service),
+            'model_config' => [
+                'id' => 1,
+                'name' => (string)($plan['name'] ?? ''),
+                'cpu' => (string)($plan['cpu'] ?? ''),
+                'cpu_param' => '',
+                'memory' => (string)($plan['memory'] ?? ''),
+                'disk' => (string)($plan['disk'] ?? ''),
+                'gpu' => '',
+                'optional_memory' => [],
+                'optional_disk' => [],
+                'optional_gpu' => [],
+                'leave_memory' => 0,
+                'max_memory_num' => 0,
+                'max_disk_num' => 0,
+                'max_gpu_num' => 0,
+            ],
+            'line' => [
+                'id' => 1,
+                'name' => $location !== '' ? $location : '默认线路',
+                'bill_type' => 'bw',
+                'sync_firewall_rule' => 0,
+            ],
+            'bw' => $bw,
+            'bw_show' => (string)($plan['bandwidth'] ?? ''),
+            'ip_num' => (string)max(0, count($ips)),
+            'peak_defence' => '',
+            'username' => $delivery ? (string)$delivery['username'] : '',
+            'password' => $password,
+            'port' => $delivery ? (int)$delivery['port'] : 0,
+            'data_center' => [
+                'id' => 1,
+                'city' => '',
+                'area' => $location,
+                'country' => $location !== '' ? $location : '上游',
+                'country_name' => $location !== '' ? $location : '上游',
+                'iso' => $this->countryIso($location),
+            ],
+            'image' => $image,
+            'config' => [
+                'reinstall_sms_verify' => 0,
+                'reset_password_sms_verify' => 0,
+                'manual_resource' => 1,
+                'manual_resource_control_mode' => '',
+                'custom_rand_password_rule' => 0,
+                'default_password_length' => 12,
+            ],
+            'custom_show' => $custom,
+            'optional_memory' => (object)[],
+            'optional_disk' => (object)[],
+            'optional_gpu' => (object)[],
+        ];
+    }
+
+    public function part($hostId, $clientId)
+    {
+        $detail = $this->detail($hostId, $clientId);
+        return [
+            'data_center' => $detail['data_center'],
+            'ip' => $detail['ip'],
+            'power_status' => $detail['power_status'],
+            'image' => [
+                'id' => $detail['image']['id'],
+                'name' => $detail['image']['name'],
+                'image_group_name' => $detail['image']['image_group_name'],
+                'icon' => $detail['image']['icon'],
+            ],
+        ];
+    }
+
+    public function status($hostId, $clientId)
+    {
+        $context = $this->context($hostId, $clientId);
+        $this->pollControl($context);
+        $service = $this->service($context, 2);
+        $this->syncHost($context, $service);
+        $status = $this->powerStatus($service);
+        $labels = [
+            'pending' => '开通中',
+            'on' => '运行中',
+            'off' => '已关机',
+            'operating' => '操作中',
+            'fault' => '异常',
+        ];
+        return [
+            'status' => $status,
+            'desc' => !empty($service['_degraded']) ? '状态同步中' : $labels[$status],
+        ];
+    }
+
+    public function remoteInfo($hostId, $clientId)
+    {
+        $context = $this->context($hostId, $clientId);
+        $delivery = $context['delivery'];
+        $ip = $delivery ? (string)$delivery['ip'] : '';
+        return [
+            'username' => $delivery ? (string)$delivery['username'] : '',
+            'password' => $delivery && function_exists('aes_password_decode')
+                ? (string)aes_password_decode((string)$delivery['password_encrypted']) : '',
+            'port' => $delivery ? (int)$delivery['port'] : 0,
+            'ip_num' => $ip !== '' ? 1 : 0,
+            'rescue' => 0,
+        ];
+    }
+
+    public function operate($hostId, $operation, $clientId)
+    {
+        $context = $this->context($hostId, $clientId);
+        if (empty($context['delivery']) || $context['host']['status'] !== 'Active') {
+            throw new \DomainException('实例尚未完成开通，暂不能执行该操作');
+        }
+        $result = $context['client']->operate(
+            $context['service_id'],
+            $operation,
+            $this->idempotencyKey('op-' . $operation)
+        );
+        $this->saveControl($context['host']['id'], $context['service_id'], $operation, $result);
+        $this->cacheService($context['host']['id'], $result['service'], 2);
+        return $result;
+    }
+
+    public function console($hostId, $clientId)
+    {
+        $context = $this->context($hostId, $clientId);
+        if (empty($context['delivery']) || $context['host']['status'] !== 'Active') {
+            throw new \DomainException('实例尚未完成开通，暂不能打开控制台');
+        }
+        $session = $context['client']->consoleSession(
+            $context['service_id'],
+            $this->idempotencyKey('console')
+        );
+        if ($session['expires_at'] <= time()) {
+            throw new \DomainException('上游控制台链接已过期');
+        }
+        $token = bin2hex(random_bytes(24));
+        Cache::set('landcloud_console_' . $token, $session['launch_url'], max(30, $session['expires_at'] - time()));
+        return [
+            'url' => '/console/v1/landcloud/vnc/' . $token,
+            'expires_at' => $session['expires_at'],
+        ];
+    }
+
+    public function consoleTarget($token)
+    {
+        if (!is_string($token) || !preg_match('/^[a-f0-9]{48}$/D', $token)) {
+            return '';
+        }
+        $url = Cache::get('landcloud_console_' . $token);
+        if (!is_string($url)) {
+            return '';
+        }
+        Cache::delete('landcloud_console_' . $token);
+        return $url;
+    }
+
+    public function images($productId, $clientId)
+    {
+        $productId = (int)$productId;
+        $mapping = Db::name('module_landcloud_product')->where('product_id', $productId)->find();
+        if (!$mapping || $clientId < 1) {
+            throw new \DomainException('商品不属于当前用户');
+        }
+        $image = $this->systemImage();
+        return [[
+            'id' => PresetSystem::ID,
+            'name' => PresetSystem::NAME,
+            'icon' => PresetSystem::ICON,
+            'image' => [[
+                'id' => $image['id'],
+                'name' => $image['name'],
+                'image_group_id' => 1,
+                'image_group_name' => $image['image_group_name'],
+                'icon' => $image['icon'],
+                'price' => 0,
+            ]],
+        ]];
+    }
+
+    public function imageCheck($hostId, $clientId, $imageId)
+    {
+        $this->context($hostId, $clientId);
+        if ((int)$imageId !== PresetSystem::ID) {
+            throw new \DomainException('未知的系统镜像');
+        }
+        return ['price' => 0, 'discount' => 0];
+    }
+
+    public function autoRenewStatus($hostId, $clientId)
+    {
+        $context = $this->context($hostId, $clientId);
+        $service = $this->service($context, 5);
+        return [
+            'status' => $service['auto_renew_enabled'] ? 1 : 0,
+            'cancel_at_period_end' => $service['cancel_at_period_end'] ? 1 : 0,
+            'known' => empty($service['_degraded']),
+        ];
+    }
+
+    public function autoRenew($hostId, $enabled, $clientId)
+    {
+        $context = $this->context($hostId, $clientId);
+        $result = $context['client']->autoRenewal(
+            $context['service_id'],
+            (bool)$enabled,
+            $this->idempotencyKey('auto-renew')
+        );
+        $this->cacheService($context['host']['id'], $result['service'], 2);
+        return $result;
+    }
+
+    public function cancellation($hostId, $enabled, $clientId)
+    {
+        $context = $this->context($hostId, $clientId);
+        $result = $context['client']->cancellation(
+            $context['service_id'],
+            (bool)$enabled,
+            $this->idempotencyKey('cancellation')
+        );
+        $this->cacheService($context['host']['id'], $result['service'], 2);
+        return $result;
+    }
+
+    public function ipList($hostId, $clientId)
+    {
+        $detail = $this->detail($hostId, $clientId);
+        $list = [];
+        if ($detail['ip'] !== '') {
+            $list[] = [
+                'ip' => $detail['ip'],
+                'subnet_mask' => '',
+                'gateway' => '',
+            ];
+        }
+        return ['list' => $list, 'count' => count($list)];
+    }
+
+    public function emptyChart()
+    {
+        return ['list' => [], 'unit' => 'Mbps'];
+    }
+
+    public function emptyFlow()
+    {
+        return [
+            'total' => '不限',
+            'used' => '0',
+            'leave' => '不限',
+            'reset_flow_date' => '',
+            'total_num' => 0,
+            'used_num' => 0,
+            'base_flow' => 0,
+        ];
+    }
+
+    private function context($hostId, $clientId)
+    {
+        $hostId = (int)$hostId;
+        $clientId = (int)$clientId;
+        if ($hostId < 1 || $clientId < 1) {
+            throw new \DomainException('请先登录');
+        }
+        $host = Db::name('host')->where('id', $hostId)
+            ->where('client_id', $clientId)->where('is_delete', 0)->find();
+        if (!$host) {
+            throw new \DomainException('无权访问该产品');
+        }
+        $product = Db::name('product')->where('id', (int)$host['product_id'])->find();
+        $mapping = NativePurchaseBinding::resolve($host, $product);
+        if (!$mapping) {
+            throw new \DomainException('该产品不是 KT 上游实例');
+        }
+        $purchase = Db::name('module_landcloud_purchase')->where('host_id', $hostId)
+            ->where('client_id', $clientId)->find();
+        $operation = Db::name('module_landcloud_operation')->where('host_id', $hostId)->find();
+        $delivery = Db::name('module_landcloud_delivery')->where('host_id', $hostId)->find();
+        if (!$purchase || !$operation || $operation['state'] !== 'delivered') {
+            throw new \DomainException('实例尚未完成开通');
+        }
+        $plan = json_decode((string)$purchase['plan_snapshot'], true);
+        if (!is_array($plan)) {
+            throw new \DomainException('上游套餐快照无效');
+        }
+        return [
+            'host' => $host,
+            'product' => $product,
+            'mapping' => $mapping,
+            'purchase' => $purchase,
+            'operation' => $operation,
+            'delivery' => $delivery,
+            'plan' => $plan,
+            'service_id' => (string)$operation['upstream_service_id'],
+            'client' => ServerProvider::clientFromId((int)$mapping['server_id']),
+        ];
+    }
+
+    private function service(array $context, $ttl)
+    {
+        $key = 'landcloud_service_' . (int)$context['host']['id'];
+        $service = Cache::get($key);
+        if (is_array($service) && (int)($service['_cache_expires'] ?? 0) > time()) {
+            return $service;
+        }
+        try {
+            $service = $context['client']->service($context['service_id']);
+        } catch (\Throwable $e) {
+            $service = $this->degradedService($context);
+            if ($service === null) {
+                throw $e;
+            }
+        }
+        $this->cacheService((int)$context['host']['id'], $service, $ttl);
+        return $service;
+    }
+
+    private function degradedService(array $context)
+    {
+        $delivery = $context['delivery'];
+        if (!$delivery) {
+            return null;
+        }
+        $ip = filter_var((string)$delivery['ip'], FILTER_VALIDATE_IP)
+            ? (string)$delivery['ip']
+            : '';
+        $periodDays = max(0, (int)($context['purchase']['period_days'] ?? 0));
+        return [
+            'id' => (string)$context['service_id'],
+            'name' => (string)($context['plan']['name'] ?? ''),
+            'plan_id' => (string)($context['purchase']['plan_id'] ?? ''),
+            'status' => 'active',
+            'power_state' => '',
+            'currency' => (string)($context['plan']['currency'] ?? ''),
+            'period_days' => $periodDays,
+            'expires_at' => (int)$delivery['expires_at'] > 0
+                ? (int)$delivery['expires_at'] : null,
+            'grace_ends_at' => null,
+            'cancel_at_period_end' => false,
+            'auto_renew_enabled' => false,
+            'addresses' => $ip !== ''
+                ? [['host' => '', 'ips' => [$ip], 'state' => '', 'source' => 'local']]
+                : [],
+            'error_reference' => '',
+            '_degraded' => true,
+        ];
+    }
+
+    private function cacheService($hostId, array $service, $ttl)
+    {
+        $service['_cache_expires'] = time() + max(1, (int)$ttl);
+        Cache::set('landcloud_service_' . (int)$hostId, $service, max(1, (int)$ttl));
+    }
+
+    private function syncHost(array $context, array $service)
+    {
+        $updates = [];
+        if (in_array($service['status'], ['active', 'grace'], true)
+            && (int)$service['expires_at'] > 0) {
+            $updates['due_time'] = (int)$service['expires_at'];
+        }
+        if ($context['host']['status'] === 'Pending' && $service['status'] === 'active') {
+            $updates['status'] = 'Active';
+        }
+        if ($context['delivery'] && (int)$service['expires_at'] > 0) {
+            Db::name('module_landcloud_delivery')->where('host_id', (int)$context['host']['id'])
+                ->update(['expires_at' => (int)$service['expires_at']]);
+        }
+        if ($updates) {
+            $updates['update_time'] = time();
+            Db::name('host')->where('id', (int)$context['host']['id'])->update($updates);
+        }
+    }
+
+    private function saveControl($hostId, $serviceId, $operation, array $result)
+    {
+        $now = time();
+        $row = [
+            'host_id' => (int)$hostId,
+            'service_id' => (string)$serviceId,
+            'operation' => (string)$operation,
+            'request_id' => (string)$result['request_id'],
+            'task_id' => (string)$result['task_id'],
+            'state' => $result['task_id'] === '' ? 'completed' : 'pending',
+            'last_code' => $result['task_id'] === '' ? 'SUBMITTED' : 'TASK_PENDING',
+            'next_at' => $now + 3,
+            'updated_at' => $now,
+        ];
+        $existing = Db::name('module_landcloud_control')->where('host_id', (int)$hostId)->find();
+        if ($existing) {
+            Db::name('module_landcloud_control')->where('host_id', (int)$hostId)->update($row);
+        } else {
+            Db::name('module_landcloud_control')->insert($row);
+        }
+    }
+
+    private function pollControl(array $context)
+    {
+        $row = Db::name('module_landcloud_control')->where('host_id', (int)$context['host']['id'])->find();
+        if (!$row || !in_array($row['state'], ['pending', 'running'], true)
+            || (int)$row['next_at'] > time() || $row['task_id'] === '') {
+            return;
+        }
+        $task = $context['client']->task((string)$row['task_id']);
+        if ($task['service_id'] !== '' && $task['service_id'] !== $context['service_id']) {
+            throw new \DomainException('上游操作任务与实例不一致');
+        }
+        $state = $task['status'] === 'completed' ? 'completed'
+            : ($task['status'] === 'failed' ? 'failed' : 'running');
+        Db::name('module_landcloud_control')->where('host_id', (int)$context['host']['id'])->update([
+            'state' => $state,
+            'last_code' => $state === 'completed' ? 'TASK_COMPLETED'
+                : ($state === 'failed' ? 'TASK_FAILED' : 'TASK_RUNNING'),
+            'next_at' => time() + 3,
+            'updated_at' => time(),
+        ]);
+        if ($state === 'completed' && $row['operation'] === 'reset_password' && $context['delivery']) {
+            $this->refreshCredentials($context);
+        }
+    }
+
+    private function refreshCredentials(array $context)
+    {
+        $credentials = $context['client']->credentials($context['service_id']);
+        $password = (string)($credentials['password'] ?? '');
+        if ($password === '' || !function_exists('aes_password_encode')) {
+            return;
+        }
+        $now = time();
+        Db::name('module_landcloud_delivery')->where('host_id', (int)$context['host']['id'])
+            ->update([
+                'password_encrypted' => aes_password_encode($password),
+            ]);
+        NativeConnection::write(
+            (int)$context['host']['id'],
+            (string)$context['delivery']['ip'],
+            (int)$context['delivery']['port'],
+            (string)$context['delivery']['username'],
+            $password,
+            $now
+        );
+    }
+
+    private function powerStatus(array $service)
+    {
+        if (!empty($service['_degraded'])) {
+            return 'operating';
+        }
+        if ($service['status'] === 'delivery') {
+            return 'pending';
+        }
+        if (in_array($service['status'], ['operating'], true)
+            || in_array($service['power_state'], ['starting', 'stopping', 'restarting'], true)) {
+            return 'operating';
+        }
+        if ($service['status'] === 'failed' || $service['status'] === 'terminated') {
+            return 'fault';
+        }
+        return $service['power_state'] === 'stopped' ? 'off' : 'on';
+    }
+
+    private function bandwidthValue($bandwidth)
+    {
+        if (preg_match('/([0-9]+(?:\.[0-9]+)?)/', (string)$bandwidth, $match)) {
+            return $match[1];
+        }
+        return (string)$bandwidth;
+    }
+
+    private function countryIso($location)
+    {
+        $location = strtoupper(trim((string)$location));
+        $known = [
+            'TEST' => 'CN',
+            'CHINA' => 'CN',
+            '中国' => 'CN',
+            'UNITED STATES' => 'US',
+            'USA' => 'US',
+            'US' => 'US',
+            'JAPAN' => 'JP',
+            'JP' => 'JP',
+            'HONG KONG' => 'HK',
+            'HONGKONG' => 'HK',
+            'HK' => 'HK',
+            'SINGAPORE' => 'SG',
+            'SG' => 'SG',
+            'GERMANY' => 'DE',
+            'DE' => 'DE',
+            'UNITED KINGDOM' => 'GB',
+            'GB' => 'GB',
+        ];
+        if (isset($known[$location])) {
+            return $known[$location];
+        }
+        return preg_match('/^[A-Z]{2}$/D', $location) ? $location : 'CN';
+    }
+
+    private function systemImage()
+    {
+        return PresetSystem::image();
+    }
+
+    private function idempotencyKey($prefix)
+    {
+        return substr('lc-' . $prefix . '-' . bin2hex(random_bytes(20)), 0, 80);
+    }
+}

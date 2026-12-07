@@ -1,0 +1,135 @@
+<link rel="stylesheet" href="/plugins/addon/landcloud_manager/template/admin/manager.css?v=20261204-direct-native-v1">
+<div id="landcloud-manager">
+  <header class="lc-header">
+    <div>
+      <h1>KT产品对接 <span class="lc-version">v0.7.12</span></h1>
+    </div>
+    <a id="lc-server-settings" class="lc-link" href="#">配置接口</a>
+  </header>
+
+  <section class="lc-card lc-import-workflow">
+    <div class="lc-section-heading">
+      <div>
+        <h2>选择接口并导入</h2>
+      </div>
+    </div>
+    <div class="lc-query-row">
+      <label for="lc-server-select">
+        <span>选择供应商</span>
+        <select id="lc-server-select" disabled>
+          <option value="">正在读取接口…</option>
+        </select>
+      </label>
+      <button id="lc-query" class="lc-button lc-button-secondary" type="button" hidden>重新查询</button>
+    </div>
+    <p id="lc-status" class="lc-status" role="status" aria-live="polite">正在初始化模块…</p>
+
+    <div id="lc-import-card" class="lc-import-panel" hidden>
+      <div class="lc-import-heading">
+        <div>
+          <h3>产品导入</h3>
+        </div>
+        <span id="lc-currency" class="lc-currency">CNY</span>
+      </div>
+
+      <div class="lc-target-row lc-target-row-three">
+        <label for="lc-upstream-group-select">
+          <span>上游商品组</span>
+          <select id="lc-upstream-group-select" disabled>
+            <option value="">请选择上游商品组</option>
+          </select>
+        </label>
+        <label for="lc-group-select">
+          <span>导入到二级商品分组</span>
+          <select id="lc-group-select" disabled>
+            <option value="">请选择商品分组</option>
+          </select>
+        </label>
+        <div class="lc-selection">
+          <span id="lc-selection-summary">尚未选择套餐</span>
+        </div>
+      </div>
+
+      <div id="lc-bulk-pricing" class="lc-bulk-pricing" hidden>
+        <label for="lc-pricing-mode">
+          <span>计价模式</span>
+          <select id="lc-pricing-mode">
+            <option value="fixed">固定加价</option>
+            <option value="percent">百分比加价</option>
+          </select>
+        </label>
+        <label for="lc-markup-value">
+          <span id="lc-markup-label">加价金额</span>
+          <span class="lc-markup-input">
+            <input id="lc-markup-value" type="number" min="0" max="999999.99" step="0.01" value="0">
+            <b id="lc-markup-unit">CNY</b>
+          </span>
+        </label>
+        <button id="lc-apply-pricing" class="lc-button lc-button-secondary" type="button" disabled>应用到已选套餐</button>
+      </div>
+
+      <div id="lc-plan-table-wrap" class="lc-table-wrap" hidden>
+        <table class="lc-table">
+          <thead>
+            <tr>
+              <th class="lc-check-column">
+                <input id="lc-select-all" type="checkbox" aria-label="选择全部可导入套餐">
+              </th>
+              <th>上游套餐</th>
+              <th>配置</th>
+              <th>周期</th>
+              <th>上游成本</th>
+              <th>本站商品名</th>
+              <th>本站售价</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody id="lc-plan-rows"></tbody>
+        </table>
+      </div>
+
+      <div class="lc-actions">
+        <p>导入后直接生成 IDCsmart 原生商品，可继续修改名称、售价、规格和上下架状态。</p>
+        <button id="lc-import" class="lc-button lc-button-primary" type="button" disabled>确认导入</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="lc-result-card" class="lc-card lc-result-card" hidden>
+    <h2>导入结果</h2>
+    <div id="lc-results"></div>
+  </section>
+
+  <section id="lc-expiry-card" class="lc-card lc-expiry-card">
+    <div class="lc-section-heading">
+      <div>
+        <h2>到期时间异常检测</h2>
+        <p>逐台核对使用中或已暂停产品的本地与上游到期时间。全程只读，不扣款、不续费，也不修改任何到期时间。</p>
+      </div>
+      <span class="lc-tag">只读核对</span>
+    </div>
+    <div class="lc-expiry-actions">
+      <button id="lc-expiry-start" class="lc-button lc-button-primary" type="button">开始核对</button>
+      <button id="lc-expiry-stop" class="lc-button lc-button-secondary" type="button" disabled>停止核对</button>
+    </div>
+    <p id="lc-expiry-status" class="lc-status" role="status" aria-live="polite">
+      尚未核对。点击“开始核对”后才会查询上游；时间差不超过 60 秒视为一致。
+    </p>
+    <div id="lc-expiry-table-wrap" class="lc-table-wrap" hidden>
+      <table class="lc-table lc-expiry-table" aria-label="上下游到期时间核对结果">
+        <thead>
+          <tr>
+            <th>客户 / 产品</th>
+            <th>本地到期时间</th>
+            <th>上游到期时间</th>
+            <th>差异</th>
+            <th>核对结果</th>
+            <th>查询时间</th>
+          </tr>
+        </thead>
+        <tbody id="lc-expiry-rows"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+<script src="/plugins/addon/landcloud_manager/template/admin/manager.js?v=20261204-direct-native-v1"></script>
