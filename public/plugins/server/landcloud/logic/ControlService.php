@@ -7,6 +7,15 @@ use think\facade\Db;
 /** Adapts LandCloud service operations to IDCsmart's native server-detail contract. */
 final class ControlService
 {
+    private $clientFactory;
+
+    public function __construct(callable $clientFactory = null)
+    {
+        $this->clientFactory = $clientFactory ?: function ($serverId) {
+            return ServerProvider::clientFromId((int)$serverId);
+        };
+    }
+
     public function detail($hostId, $clientId)
     {
         $context = $this->context($hostId, $clientId);
@@ -15,7 +24,7 @@ final class ControlService
         $plan = $context['plan'];
         $delivery = $context['delivery'];
         $hostName = empty($service['_degraded'])
-            ? $this->nativeHostName($service['name'] ?? '')
+            ? $this->nativeServiceIdentifier($service['id'] ?? '')
             : '';
         if ($hostName === '') {
             $hostName = (string)$context['host']['name'];
@@ -104,15 +113,80 @@ final class ControlService
     /** Pull the upstream service into native IDCsmart host and delivery fields. */
     public function adminSync($hostId)
     {
+        $hostId = (int)$hostId;
         $host = Db::name('host')->where('id', (int)$hostId)->where('is_delete', 0)->find();
         if (!$host) {
             throw new \DomainException('产品实例不存在');
+        }
+        $product = Db::name('product')->where('id', (int)$host['product_id'])->find();
+        $mapping = NativePurchaseBinding::resolve($host, $product);
+        if (!$mapping) {
+            throw new \DomainException('该产品不是可绑定的 KT 产品');
+        }
+        $operation = Db::name('module_landcloud_operation')->where('host_id', $hostId)->find();
+        $delivery = Db::name('module_landcloud_delivery')->where('host_id', $hostId)->find();
+        $existingServiceId = $operation ? trim((string)$operation['upstream_service_id']) : '';
+        if ($existingServiceId === '' && $delivery) {
+            $existingServiceId = trim((string)$delivery['upstream_service_id']);
+        }
+        $entered = $this->nativeServiceIdentifier($host['name'] ?? '');
+        if ($entered === '') {
+            throw new \DomainException('请先在产品标示中填写上游服务编号');
+        }
+        if (!$this->isUpstreamServiceId($entered)) {
+            throw new \DomainException('产品标示不是有效的上游服务编号');
+        }
+        if ($existingServiceId !== '' && $entered !== $existingServiceId) {
+            $renewal = Db::name('module_landcloud_renewal')->where('host_id', $hostId)
+                ->where('state', '<>', 'delivered')->find();
+            if ($renewal) {
+                throw new \DomainException('存在未完成的续费任务，不能更换上游服务绑定');
+            }
+            if ($operation && in_array($operation['state'], ['submitting', 'processing', 'uncertain'], true)) {
+                throw new \DomainException('产品正在开通或核对中，不能更换上游服务绑定');
+            }
+        }
+
+        $client = call_user_func($this->clientFactory, (int)$mapping['server_id']);
+        $service = $client->service($entered);
+        if ((string)($service['id'] ?? '') !== $entered) {
+            throw new \DomainException('上游返回的服务编号与填写值不一致');
+        }
+        if ((string)($service['plan_id'] ?? '') !== (string)$mapping['plan_id']) {
+            throw new \DomainException('该上游服务的套餐与当前商品不匹配');
+        }
+        if (in_array($service['status'], ['failed', 'terminated'], true)) {
+            throw new \DomainException('该上游服务已失败或终止，不能绑定');
+        }
+        if ((string)$service['status'] !== 'active' && (string)$service['status'] !== 'grace'
+            && $entered !== $existingServiceId) {
+            throw new \DomainException('该上游服务尚未开通完成，不能绑定');
+        }
+        if ((int)($service['expires_at'] ?? 0) < 1) {
+            throw new \DomainException('该上游服务缺少有效期');
+        }
+        $this->assertServiceAvailable($hostId, $entered);
+        $credentials = $client->credentials($entered);
+        if ((string)($credentials['service_id'] ?? '') !== $entered) {
+            throw new \DomainException('上游连接资料与服务编号不一致');
+        }
+        $connection = $this->connection($service, $credentials);
+
+        if ($entered !== $existingServiceId) {
+            $this->bindManual(
+                $host,
+                $product,
+                $mapping,
+                $service,
+                $connection
+            );
         }
         // A legacy paid renewal may still be waiting because the native add-on
         // completed after this module's order_paid listener. Pulling information
         // is an explicit admin action, so use it to repair and advance that task
         // before refreshing read-only fields.
         RenewalRuntime::reconcileHost((int)$hostId);
+        $this->cacheService($hostId, $service, 10);
         $context = $this->context((int)$hostId, (int)$host['client_id']);
         $this->refreshCredentials($context);
         $detail = $this->detail((int)$hostId, (int)$host['client_id']);
@@ -132,6 +206,224 @@ final class ControlService
             'country_id' => 0,
             'base_info' => '',
         ];
+    }
+
+    private function bindManual(array $host, array $product, array $mapping, array $service, array $connection)
+    {
+        $hostId = (int)$host['id'];
+        $serviceId = (string)$service['id'];
+        $now = time();
+        $plan = json_decode((string)$mapping['plan_snapshot'], true);
+        if (!is_array($plan) || (string)($plan['id'] ?? '') !== (string)$mapping['plan_id']) {
+            throw new \DomainException('商品对应的上游套餐快照无效');
+        }
+        $periodDays = (int)$mapping['period_days'];
+        if ($periodDays < 1) {
+            $periodDays = (int)$mapping['billing_months'] * 30;
+        }
+        $itemId = (int)Db::name('order_item')->where('host_id', $hostId)->value('id');
+        $expiresAt = (int)$service['expires_at'];
+        $addresses = json_encode($service['addresses'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $safeNote = sprintf('SSH 登录：%s@%s:%d', $connection['username'], $connection['ip'], $connection['port']);
+        $passwordEncrypted = '';
+        if ($connection['password'] !== '' && function_exists('aes_password_encode')) {
+            $passwordEncrypted = (string)aes_password_encode($connection['password']);
+        }
+
+        Db::transaction(function () use (
+            $hostId,
+            $host,
+            $product,
+            $mapping,
+            $plan,
+            $service,
+            $serviceId,
+            $periodDays,
+            $itemId,
+            $expiresAt,
+            $addresses,
+            $safeNote,
+            $passwordEncrypted,
+            $connection,
+            $now
+        ) {
+            $locked = Db::name('host')->where('id', $hostId)->lock(true)->find();
+            if (!$locked || (int)$locked['product_id'] !== (int)$product['id']) {
+                throw new \DomainException('产品实例在绑定过程中发生变化');
+            }
+            $this->assertServiceAvailable($hostId, $serviceId, true);
+
+            $purchase = Db::name('module_landcloud_purchase')->where('host_id', $hostId)->lock(true)->find();
+            if (!$purchase) {
+                Db::name('module_landcloud_purchase')->insert([
+                    'host_id' => $hostId,
+                    'order_id' => (int)$host['order_id'],
+                    'item_id' => $itemId,
+                    'product_id' => (int)$product['id'],
+                    'client_id' => (int)$host['client_id'],
+                    'server_id' => (int)$mapping['server_id'],
+                    'plan_id' => (string)$mapping['plan_id'],
+                    'plan_snapshot' => (string)$mapping['plan_snapshot'],
+                    'currency' => strtoupper((string)$mapping['currency']),
+                    'period_days' => $periodDays,
+                    'unit_price' => $this->money($host['first_payment_amount'] ?? 0),
+                    'upstream_initial_price_cents' => (int)$mapping['upstream_initial_price_cents'],
+                    'create_time' => $now,
+                ]);
+            }
+
+            $operation = Db::name('module_landcloud_operation')->where('host_id', $hostId)->lock(true)->find();
+            if ($operation) {
+                Db::name('module_landcloud_operation')->where('host_id', $hostId)->update([
+                    'upstream_order_id' => '',
+                    'upstream_service_id' => $serviceId,
+                    'upstream_task_id' => '',
+                    'state' => 'delivered',
+                    'attempts' => 0,
+                    'polls' => 0,
+                    'next_at' => $now,
+                    'lease_token' => '',
+                    'lease_until' => 0,
+                    'last_code' => 'MANUAL_BOUND',
+                    'error_reference' => '',
+                    'submitted_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            } else {
+                if ($itemId < 1) {
+                    $itemId = $this->manualItemId($hostId);
+                }
+                Db::name('module_landcloud_operation')->insert([
+                    'host_id' => $hostId,
+                    'item_id' => $itemId,
+                    'external_no' => 'manual-' . bin2hex(random_bytes(16)),
+                    'upstream_order_id' => '',
+                    'upstream_service_id' => $serviceId,
+                    'upstream_task_id' => '',
+                    'state' => 'delivered',
+                    'attempts' => 0,
+                    'polls' => 0,
+                    'next_at' => $now,
+                    'lease_token' => '',
+                    'lease_until' => 0,
+                    'last_code' => 'MANUAL_BOUND',
+                    'error_reference' => '',
+                    'created_at' => $now,
+                    'submitted_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+            Db::name('module_landcloud_control')->where('host_id', $hostId)->delete();
+
+            $delivery = [
+                'server_id' => (int)$mapping['server_id'],
+                'upstream_service_id' => $serviceId,
+                'ip' => (string)$connection['ip'],
+                'port' => (int)$connection['port'],
+                'username' => (string)$connection['username'],
+                'password_encrypted' => $passwordEncrypted,
+                'addresses' => (string)$addresses,
+                'delivery_note' => $safeNote,
+                'activated_at' => (int)($host['active_time'] ?: $now),
+                'expires_at' => $expiresAt,
+            ];
+            if (Db::name('module_landcloud_delivery')->where('host_id', $hostId)->find()) {
+                Db::name('module_landcloud_delivery')->where('host_id', $hostId)->update($delivery);
+            } else {
+                Db::name('module_landcloud_delivery')->insert(array_merge($delivery, [
+                    'host_id' => $hostId,
+                ]));
+            }
+
+            $hostUpdate = [
+                'name' => $serviceId,
+                'update_time' => $now,
+            ];
+            if ($expiresAt > 0) {
+                $hostUpdate['due_time'] = $expiresAt;
+            }
+            if (in_array($service['status'], ['active', 'grace'], true)
+                && in_array($locked['status'], ['Pending', 'Failed'], true)) {
+                $hostUpdate['status'] = 'Active';
+                $hostUpdate['active_time'] = (int)($locked['active_time'] ?: $now);
+            }
+            Db::name('host')->where('id', $hostId)->update($hostUpdate);
+        });
+
+        NativeConnection::write(
+            $hostId,
+            (string)$connection['ip'],
+            (int)$connection['port'],
+            (string)$connection['username'],
+            (string)$connection['password'],
+            $now
+        );
+    }
+
+    private function assertServiceAvailable($hostId, $serviceId, $locked = false)
+    {
+        foreach (['operation', 'delivery'] as $table) {
+            $query = Db::name('module_landcloud_' . $table)
+                ->where('upstream_service_id', (string)$serviceId)
+                ->where('host_id', '<>', (int)$hostId);
+            if ($locked) {
+                $query->lock(true);
+            }
+            if ($query->find()) {
+                throw new \DomainException('该上游服务编号已经绑定其他产品');
+            }
+        }
+    }
+
+    private function manualItemId($hostId)
+    {
+        $itemId = 1000000000 + (int)$hostId;
+        while (Db::name('module_landcloud_operation')->where('item_id', $itemId)->find()) {
+            $itemId++;
+        }
+        return $itemId;
+    }
+
+    private function connection(array $service, array $credentials)
+    {
+        $ip = '';
+        foreach ($service['addresses'] as $address) {
+            foreach ([$address['host']] as $candidate) {
+                if (filter_var($candidate, FILTER_VALIDATE_IP)) {
+                    $ip = $candidate;
+                    break 2;
+                }
+            }
+            foreach ($address['ips'] as $candidate) {
+                if (filter_var($candidate, FILTER_VALIDATE_IP)) {
+                    $ip = $candidate;
+                    break 2;
+                }
+            }
+        }
+        $parsed = DeliveryCredentials::fromNote((string)($credentials['delivery_note'] ?? ''));
+        if ($ip === '' && $parsed['host'] !== '') {
+            $ip = $parsed['host'];
+        }
+        if ($ip === '') {
+            throw new \DomainException('上游尚未返回连接 IP');
+        }
+        $username = $parsed['username'] !== '' ? $parsed['username'] : 'root';
+        $port = $parsed['port'] > 0 ? $parsed['port'] : 22;
+        $password = $credentials['password'];
+        return [
+            'ip' => $ip,
+            'username' => $username,
+            'port' => $port,
+            'password' => $password === null ? '' : (string)$password,
+        ];
+    }
+
+    private function money($value)
+    {
+        return is_numeric($value) && (float)$value >= 0
+            ? number_format((float)$value, 2, '.', '')
+            : '0.00';
     }
 
     public function part($hostId, $clientId)
@@ -371,7 +663,7 @@ final class ControlService
             'delivery' => $delivery,
             'plan' => $plan,
             'service_id' => (string)$operation['upstream_service_id'],
-            'client' => ServerProvider::clientFromId((int)$mapping['server_id']),
+            'client' => call_user_func($this->clientFactory, (int)$mapping['server_id']),
         ];
     }
 
@@ -439,9 +731,9 @@ final class ControlService
             ->where('state', '<>', 'delivered')
             ->find();
         $hostName = empty($service['_degraded'])
-            ? $this->nativeHostName($service['name'] ?? '')
+            ? $this->nativeServiceIdentifier($service['id'] ?? '')
             : '';
-        if ($hostName !== '' && $hostName !== (string)$context['host']['name']) {
+        if ($hostName !== '' && trim((string)$context['host']['name']) === '') {
             $updates['name'] = $hostName;
         }
         if (!$renewalPending
@@ -462,13 +754,19 @@ final class ControlService
         }
     }
 
-    private function nativeHostName($name)
+    private function nativeServiceIdentifier($value)
     {
-        $name = preg_replace('/[\x00-\x1F\x7F]/u', '', trim((string)$name));
-        if (!is_string($name) || !preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$/D', $name)) {
+        $value = preg_replace('/[\x00-\x1F\x7F]/u', '', trim((string)$value));
+        if (!is_string($value) || !preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$/D', $value)) {
             return '';
         }
-        return $name;
+        return $value;
+    }
+
+    private function isUpstreamServiceId($value)
+    {
+        return is_string($value)
+            && preg_match('/^[0-9A-HJKMNP-TV-Z]{26}$/iD', $value) === 1;
     }
 
     private function saveControl($hostId, $serviceId, $operation, array $result)

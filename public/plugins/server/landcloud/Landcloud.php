@@ -240,6 +240,8 @@ class Landcloud
         try {
             $data = (new ControlService())->adminSync($this->hostId($params));
             return ['status' => 200, 'msg' => '实例信息已同步', 'data' => $data];
+        } catch (\DomainException $e) {
+            return ['status' => 400, 'msg' => $e->getMessage()];
         } catch (\Throwable $e) {
             return ['status' => 400, 'msg' => '实例信息同步失败，请稍后重试'];
         }
