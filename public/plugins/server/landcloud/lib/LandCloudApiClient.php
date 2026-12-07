@@ -193,7 +193,7 @@ class LandCloudApiClient
             || strtolower((string)($parts['scheme'] ?? '')) !== 'https'
             || !in_array(strtolower((string)($parts['host'] ?? '')), ['www.landcloud.cfd', 'landcloud.cfd'], true)
             || !isset($parts['path'])
-            || strpos($parts['path'], '/console/launch') !== 0) {
+            || !preg_match('#^/console/(?:launch|sandbox)(?:/|$)#D', $parts['path'])) {
             throw new \DomainException('LandCloud 控制台地址无效');
         }
         return [

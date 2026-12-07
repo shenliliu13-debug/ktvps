@@ -2,12 +2,12 @@
 
 KT 供应商 IDCsmart 模块发布仓库。
 
-当前版本：`0.7.13`
+当前版本：`0.7.14`
 
 ## 安装包
 
-- [landcloud-0.7.13.zip](release/landcloud-0.7.13.zip)
-- SHA-256：`ACCEFC65B1BEDB6ECD14DEC64DCA64DDCD0F4917927A74DF43EC1F075101EADD`
+- [landcloud-0.7.14.zip](release/landcloud-0.7.14.zip)
+- SHA-256：`7F1F01CD320A6506A1046211420F6B468D14F5DC2AAD49080C9FFD9A43B7616A`
 
 安装包包含以下两个目录：
 

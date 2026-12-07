@@ -47,6 +47,7 @@ Route::group('console/v1', function () {
 
 Route::group(DIR_ADMIN . '/v1/landcloud', function () {
     $catalog = '\\server\\landcloud\\controller\\admin\\CatalogController@';
+    $host = '\\server\\landcloud\\controller\\admin\\CloudController@';
     Route::post('initialize', $catalog . 'initializeSchema');
     Route::get('options', $catalog . 'options');
     Route::get('server/:server_id/groups', $catalog . 'groups');
@@ -60,4 +61,14 @@ Route::group(DIR_ADMIN . '/v1/landcloud', function () {
     Route::get('update/check', '\\server\\landcloud\\controller\\admin\\UpdateController@check');
     Route::post('update/apply', '\\server\\landcloud\\controller\\admin\\UpdateController@apply');
     Route::post('update/upload', '\\server\\landcloud\\controller\\admin\\UpdateController@upload');
+    Route::get('host/:id/status', $host . 'status');
+    Route::get('host/:id/remote_info', $host . 'remoteInfo');
+    Route::group('host', function () use ($host) {
+        Route::post(':id/on', $host . 'on');
+        Route::post(':id/off', $host . 'off');
+        Route::post(':id/reboot', $host . 'reboot');
+        Route::post(':id/vnc', $host . 'vnc');
+        Route::post(':id/reset_password', $host . 'resetPassword');
+        Route::post(':id/reinstall', $host . 'reinstall');
+    })->middleware(\app\http\middleware\CheckAdminOperatePassword::class, 'host_operate');
 })->middleware(\app\http\middleware\CheckAdmin::class);

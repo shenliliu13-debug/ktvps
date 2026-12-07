@@ -1,0 +1,321 @@
+<link rel="stylesheet" href="/plugins/server/mf_dcim/template/admin/css/mf-dcim.css">
+<div class="operate-div lc-native-operate">
+  <p class="lc-native-status">
+    实例
+    <span :class="['lc-native-status-value', status]">{{ statusLabel }}</span>
+  </p>
+  <div class="lc-native-actions">
+    <t-button v-for="item in buttons"
+      :key="item.op"
+      :disabled="item.disabled"
+      :loading="loading === item.op"
+      @click="handleClick(item)">{{ item.name }}</t-button>
+  </div>
+
+  <t-dialog theme="warning"
+    :header="dialogTitle"
+    :visible.sync="dialogVisible"
+    :close-on-overlay-click="false">
+    <p class="lc-native-confirm-text">{{ dialogText }}</p>
+    <template #footer>
+      <div class="lc-native-dialog-footer">
+        <t-button :loading="loading === confirmOperation" @click="confirmAction">确定</t-button>
+        <t-button theme="default" @click="dialogVisible = false">取消</t-button>
+      </div>
+    </template>
+  </t-dialog>
+
+  <t-dialog :header="'重装系统'"
+    :visible.sync="reinstallVisible"
+    :footer="false"
+    width="600"
+    :close-on-overlay-click="false">
+    <div class="reinstall-box">
+      <t-form ref="reinstallForm"
+        :data="reinstallForm"
+        :required-mark="false"
+        @submit="confirmReinstall"
+        reset-type="initial">
+        <t-form-item label="操作系统" name="image">
+          <t-select v-model="reinstallForm.os_family"
+            style="width: 50%;"
+            placeholder="请选择">
+            <img class="os-option-img" slot="prefixIcon"
+              src="/plugins/server/landcloud/template/admin/img/Debian.svg" alt="">
+            <t-option value="Linux" label="Linux">
+              <div class="os-option">
+                <img class="os-option-img"
+                  src="/plugins/server/landcloud/template/admin/img/Debian.svg" alt="">
+                Linux
+              </div>
+            </t-option>
+          </t-select>
+          <t-select v-model="reinstallForm.image"
+            style="width: 50%;"
+            placeholder="请选择">
+              <t-option value="Debian 13" label="Debian 13"></t-option>
+          </t-select>
+        </t-form-item>
+        <t-form-item name="password">
+          <div slot="label" class="custom-label">
+            <span class="label">密码</span>
+            <t-tooltip placement="top-right"
+              content="重装完成后系统会更新登录密码"
+              :show-arrow="false"
+              theme="light">
+              <t-icon name="help-circle" size="18px"></t-icon>
+            </t-tooltip>
+          </div>
+          <t-select v-model="reinstallForm.password_type" style="width: 50%;">
+            <t-option value="password" label="密码"></t-option>
+          </t-select>
+          <t-input v-model="reinstallForm.password"
+            style="width: 50%;"
+              placeholder="密码">
+            <template #suffix-icon>
+              <t-icon name="refresh" style="cursor: pointer;" @click="autoPassword"></t-icon>
+            </template>
+          </t-input>
+        </t-form-item>
+        <t-form-item label="端口" name="port">
+          <t-input v-model="reinstallForm.port" placeholder="端口">
+            <template #suffix-icon>
+              <t-icon name="refresh" style="cursor: pointer;" @click="autoPort"></t-icon>
+            </template>
+          </t-input>
+        </t-form-item>
+        <div class="com-f-btn">
+          <t-button theme="primary" type="submit" :loading="loading === 'reinstall'">保存</t-button>
+          <t-button theme="default" variant="base" @click="reinstallVisible = false">取消</t-button>
+        </div>
+      </t-form>
+    </div>
+  </t-dialog>
+</div>
+
+<style>
+.lc-native-operate .lc-native-status {
+  margin: 0 0 12px;
+  color: var(--td-text-color-primary);
+  font-weight: 600;
+}
+.lc-native-operate .lc-native-status-value {
+  display: inline-flex;
+  margin-left: 6px;
+  color: var(--td-text-color-secondary);
+  font-weight: 400;
+}
+.lc-native-operate .lc-native-status-value.on {
+  color: var(--td-success-color);
+}
+.lc-native-operate .lc-native-status-value.off,
+.lc-native-operate .lc-native-status-value.fault {
+  color: var(--td-error-color);
+}
+.lc-native-operate .lc-native-actions {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 8px;
+}
+.lc-native-operate .lc-native-actions .t-button {
+  width: 100%;
+}
+.lc-native-operate .lc-native-confirm-text {
+  margin: 8px 0 20px;
+  color: var(--td-text-color-secondary);
+}
+.lc-native-operate .lc-native-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+</style>
+
+<script>
+const lcOperateRoot = document.getElementsByClassName("lc-native-operate")[0];
+new Vue({
+  data() {
+    return {
+      id: "",
+      status: "",
+      loading: "",
+      dialogVisible: false,
+      dialogTitle: "",
+      dialogText: "",
+      confirmOperation: "",
+      reinstallVisible: false,
+      remoteInfo: {},
+      reinstallForm: {
+        os_family: "",
+        image: "",
+        password_type: "password",
+        password: "",
+        port: "",
+      },
+      timer: null,
+    };
+  },
+  computed: {
+    statusLabel() {
+      const labels = {
+        pending: "开通中",
+        on: "运行中",
+        off: "已关机",
+        operating: "操作中",
+        fault: "异常",
+      };
+      return labels[this.status] || "读取中";
+    },
+    buttons() {
+      return [
+        { name: "开机", op: "on", disabled: !this.status || this.status === "on" },
+        { name: "关机", op: "off", disabled: !this.status || this.status === "off" || this.status === "pending" },
+        { name: "重启", op: "reboot", disabled: !this.status || this.status === "pending" },
+        { name: "控制台", op: "vnc", disabled: !this.status || this.status === "pending" },
+        { name: "重装系统", op: "reinstall", disabled: !this.status || this.status === "pending" },
+        { name: "重置密码", op: "reset_password", disabled: !this.status || this.status === "pending" },
+        { name: "复制登录信息", op: "copy", disabled: !this.status || this.status === "pending" },
+      ];
+    },
+  },
+  beforeDestroy() {
+    clearTimeout(this.timer);
+  },
+  created() {
+    const query = new URLSearchParams(window.location.search);
+    this.id = query.get("id") || "";
+    this.getStatus();
+  },
+  methods: {
+    async getStatus() {
+      if (!this.id) return;
+      try {
+        const res = await Axios.get(`/landcloud/host/${this.id}/status`);
+        this.status = res.data.data.status || "";
+        if (this.status === "operating") {
+          this.timer = setTimeout(() => this.getStatus(), 3000);
+        }
+      } catch (error) {
+        console.error("LandCloud admin status error", error);
+        this.status = "";
+      }
+    },
+    handleClick(item) {
+      if (item.op === "copy") {
+        this.copyLoginInfo();
+        return;
+      }
+      if (item.op === "reinstall") {
+        this.openReinstall();
+        return;
+      }
+      if (item.op === "reset_password") {
+        this.openConfirm("重置密码", "确定提交密码重置任务吗？", "reset_password");
+        return;
+      }
+      if (item.op === "vnc") {
+        this.execute("vnc");
+        return;
+      }
+      const labels = { on: "开机", off: "关机", reboot: "重启" };
+      this.openConfirm(labels[item.op], `确定执行${labels[item.op]}操作吗？`, item.op);
+    },
+    openConfirm(title, text, operation) {
+      this.dialogTitle = title;
+      this.dialogText = text;
+      this.confirmOperation = operation;
+      this.dialogVisible = true;
+    },
+    confirmAction() {
+      this.dialogVisible = false;
+      this.execute(this.confirmOperation);
+    },
+    async openReinstall() {
+      this.reinstallForm.os_family = "";
+      this.reinstallForm.image = "";
+      this.reinstallForm.password_type = "password";
+      this.reinstallForm.password = "";
+      this.reinstallForm.port = "";
+      this.reinstallVisible = true;
+      this.$nextTick(() => {
+        if (this.$refs.reinstallForm) {
+          this.$refs.reinstallForm.reset();
+        }
+      });
+    },
+    confirmReinstall() {
+      if (!this.reinstallForm.os_family || !this.reinstallForm.image) {
+        this.$message.warning("请选择操作系统");
+        return;
+      }
+      this.reinstallVisible = false;
+      this.execute("reinstall");
+    },
+    autoPassword() {
+      const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+      const values = new Uint32Array(16);
+      window.crypto.getRandomValues(values);
+      this.reinstallForm.password = Array.from(values)
+        .map(value => chars[value % chars.length])
+        .join("");
+    },
+    autoPort() {
+      const values = new Uint32Array(1);
+      window.crypto.getRandomValues(values);
+      this.reinstallForm.port = 10000 + (values[0] % 50000);
+    },
+    async loadRemoteInfo() {
+      try {
+        const res = await Axios.get(`/landcloud/host/${this.id}/remote_info`);
+        this.remoteInfo = res.data.data || {};
+      } catch (error) {
+        this.remoteInfo = {};
+      }
+    },
+    async execute(operation) {
+      this.loading = operation;
+      try {
+        const res = await Axios.post(`/landcloud/host/${this.id}/${operation}`, {});
+        if (operation === "vnc" && res.data.data && res.data.data.url) {
+          window.open(res.data.data.url, "_blank", "noopener");
+        }
+        this.$message.success(res.data.msg);
+        await this.getStatus();
+        if (operation === "reinstall" || operation === "reset_password") {
+          this.loadRemoteInfo();
+        }
+      } catch (error) {
+        this.$message.error(error.data && error.data.msg ? error.data.msg : "操作未完成，请稍后重试");
+      } finally {
+        this.loading = "";
+      }
+    },
+    async copyLoginInfo() {
+      try {
+        const [remote, ip] = await Promise.all([
+          Axios.get(`/landcloud/host/${this.id}/remote_info`),
+          Axios.get(`/host/${this.id}/ip`),
+        ]);
+        const remoteData = remote.data.data || {};
+        const ipData = ip.data.data || {};
+        const lines = [
+          `IP：${ipData.dedicate_ip || ""}`,
+          `用户名：${remoteData.username || ""}`,
+          `密码：${remoteData.password || ""}`,
+          `端口：${remoteData.port || ""}`,
+        ];
+        const text = lines.join("\n");
+        if (typeof copyText === "function") {
+          copyText(text);
+        } else {
+          await navigator.clipboard.writeText(text);
+        }
+        this.$message.success("登录信息已复制");
+      } catch (error) {
+        this.$message.error("登录信息读取失败");
+      }
+    },
+  },
+}).$mount(lcOperateRoot);
+</script>

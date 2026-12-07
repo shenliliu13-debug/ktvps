@@ -53,7 +53,7 @@ class CloudController
     {
         return $this->operate(
             'reset_password',
-            '上游随机改密任务已提交，完成后请刷新页面读取新密码'
+            '密码重置任务已提交，完成后请刷新页面读取新密码'
         );
     }
 
@@ -184,6 +184,24 @@ class CloudController
     private function message(\Throwable $e)
     {
         $message = trim(preg_replace('/[\x00-\x1f\x7f]/', ' ', (string)$e->getMessage()));
-        return $message !== '' ? substr($message, 0, 240) : '上游操作暂不可用';
+        $safeMessages = [
+            '请先登录',
+            '无权访问该产品',
+            '实例尚未完成开通，暂不能执行该操作',
+            '实例尚未完成开通，暂不能打开控制台',
+            '控制台链接已过期，请返回产品页重新打开',
+            '控制台链接已失效，请返回产品页重新打开',
+            '未知的系统镜像',
+            '产品配置异常，请联系管理员',
+            '该产品暂不支持此操作',
+            '操作状态异常，请稍后重试',
+            '交付资料需管理员核实',
+        ];
+        foreach ($safeMessages as $safeMessage) {
+            if ($message === $safeMessage) {
+                return $safeMessage;
+            }
+        }
+        return '操作未完成，请稍后重试或联系管理员';
     }
 }

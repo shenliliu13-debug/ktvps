@@ -606,12 +606,23 @@ class PurchaseService
             } else {
                 $this->table('delivery')->insert($delivery);
             }
-            Db::name('host')->where('id', (int)$hostId)->whereIn('status', ['Pending', 'Failed'])->update([
+            $hostUpdate = [
                 'status' => 'Active',
                 'active_time' => $now,
                 'due_time' => $expiresAt,
                 'update_time' => $now,
-            ]);
+            ];
+            $upstreamHostName = preg_replace(
+                '/[\x00-\x1F\x7F]/u',
+                '',
+                trim((string)($service['name'] ?? ''))
+            );
+            if (is_string($upstreamHostName)
+                && preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$/D', $upstreamHostName)) {
+                $hostUpdate['name'] = $upstreamHostName;
+            }
+            Db::name('host')->where('id', (int)$hostId)
+                ->whereIn('status', ['Pending', 'Failed'])->update($hostUpdate);
             NativeConnection::write(
                 $hostId,
                 $connection['ip'],

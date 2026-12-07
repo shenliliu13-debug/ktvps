@@ -6,6 +6,8 @@ use server\landcloud\logic\RenewalRuntime;
 use server\landcloud\logic\ServerProvider;
 use server\landcloud\logic\Schema;
 use server\landcloud\logic\PurchaseRuntime;
+use server\landcloud\logic\AdminHostView;
+use server\landcloud\logic\ControlService;
 use server\landcloud\logic\Version;
 use think\facade\View;
 
@@ -52,7 +54,7 @@ class Landcloud
                 $server = $server->toArray();
             }
             if (!is_array($server)) {
-                throw new \InvalidArgumentException('LandCloud 接口参数格式异常');
+                throw new \InvalidArgumentException('接口参数格式异常');
             }
             // IDCsmart decrypts the password before module testConnect.
             $client = ServerProvider::clientFromServer($server, true);
@@ -60,7 +62,7 @@ class Landcloud
             return [
                 'status' => 200,
                 'msg' => sprintf(
-                    'LandCloud 连接成功：读取到 %d 个套餐；商品导入与付款后自动开通已启用',
+                    '接口连接成功：读取到 %d 个套餐；商品导入与付款后自动开通已启用',
                     $result['plan_count'],
                 ),
                 'data' => [
@@ -70,7 +72,7 @@ class Landcloud
         } catch (\DomainException $e) {
             return ['status' => 400, 'msg' => $e->getMessage()];
         } catch (\Throwable $e) {
-            return ['status' => 400, 'msg' => 'LandCloud 连接验证失败，请核对接口地址、API Key 和服务器出网'];
+            return ['status' => 400, 'msg' => '接口连接验证失败，请核对接口配置和网络环境'];
         }
     }
 
@@ -90,7 +92,7 @@ class Landcloud
                 return ['status' => 200, 'msg' => '实例已开通，连接资料已同步'];
             }
             if ($state === 'failed_confirmed') {
-                return ['status' => 400, 'msg' => '上游明确返回开通失败；请在后台核实后重新开通'];
+                return ['status' => 400, 'msg' => '开通失败，请联系管理员处理'];
             }
             if ($state === 'manual_review') {
                 return ['status' => 400, 'msg' => '开通结果需要人工核实，未重复下单'];
@@ -98,12 +100,11 @@ class Landcloud
             if ($state === 'uncertain') {
                 return ['status' => 400, 'msg' => '上次提交结果尚未确认，未重复下单；请稍后核对'];
             }
-            return ['status' => 400, 'msg' => '上游正在开通，请稍后刷新或再次点击开通'];
+            return ['status' => 400, 'msg' => '正在开通，请稍后刷新'];
         } catch (\Throwable $e) {
-            $message = trim(preg_replace('/[\x00-\x1f\x7f]/', ' ', (string)$e->getMessage()));
             return [
                 'status' => 400,
-                'msg' => $message !== '' ? substr($message, 0, 240) : '订单尚未付款或采购快照不完整，暂不能开通',
+                'msg' => '暂不能开通，请联系管理员处理',
             ];
         }
     }
@@ -135,14 +136,13 @@ class Landcloud
         try {
             $task = RenewalRuntime::nativeRenew($hostId);
             if (($task['state'] ?? '') === 'delivered') {
-                return ['status' => 200, 'msg' => '上游续费已确认，到期时间已同步'];
+                return ['status' => 200, 'msg' => '续费已确认，到期时间已同步'];
             }
-            return ['status' => 200, 'msg' => '原生续费已到账，上游续费正在处理并自动核对'];
+            return ['status' => 200, 'msg' => '续费已到账，正在处理并自动核对'];
         } catch (\Throwable $e) {
-            $message = trim(preg_replace('/[\x00-\x1f\x7f]/', ' ', (string)$e->getMessage()));
             return [
                 'status' => 400,
-                'msg' => $message !== '' ? substr($message, 0, 240) : '原生续费已到账，但上游续费任务创建失败，请管理员核实',
+                'msg' => '续费处理未完成，请联系管理员核实',
             ];
         }
     }
@@ -208,35 +208,47 @@ class Landcloud
 
     public function adminArea($params = [])
     {
-        $host = $params['host'] ?? [];
-        if (is_object($host) && method_exists($host, 'toArray')) {
-            $host = $host->toArray();
-        }
-        $hostId = (int)(is_array($host) ? ($host['id'] ?? 0) : 0);
+        // Product identity, order and instance numbers are rendered by IDCsmart itself.
+        return '';
+    }
+
+    /** Native admin product-detail configuration fields. */
+    public function adminField($params = [])
+    {
+        return AdminHostView::fields($this->hostId($params));
+    }
+
+    /** Native admin save for editable connection fields. */
+    public function hostUpdate($params = [])
+    {
         try {
-            $status = PurchaseRuntime::adminStatus($hostId);
+            AdminHostView::save(
+                $this->hostId($params),
+                (array)($params['module_admin_field'] ?? [])
+            );
+            return ['status' => 200, 'msg' => '配置信息已保存'];
+        } catch (\InvalidArgumentException $e) {
+            return ['status' => 400, 'msg' => $e->getMessage()];
         } catch (\Throwable $e) {
-            return '';
+            return ['status' => 400, 'msg' => '配置信息保存失败，请稍后重试'];
         }
-        if (!$status) {
-            return '';
+    }
+
+    /** Native "pull information" action. */
+    public function syncAccount($params = [])
+    {
+        try {
+            $data = (new ControlService())->adminSync($this->hostId($params));
+            return ['status' => 200, 'msg' => '实例信息已同步', 'data' => $data];
+        } catch (\Throwable $e) {
+            return ['status' => 400, 'msg' => '实例信息同步失败，请稍后重试'];
         }
-        $escape = function ($value) {
-            return htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        };
-        $html = '<div style="padding:12px;background:#f7f9fc;border-radius:8px">'
-            . '<strong>LandCloud 采购状态</strong><br>'
-            . '状态：' . $escape($status['state']) . '<br>'
-            . '最近结果：' . $escape($status['last_code']) . '<br>'
-            . '上游订单：' . $escape($status['upstream_order_id'] !== '' ? $status['upstream_order_id'] : '尚未返回') . '<br>'
-            . '上游实例：' . $escape($status['upstream_service_id'] !== '' ? $status['upstream_service_id'] : '尚未返回');
-        $renewals = RenewalRuntime::adminStatus($hostId);
-        if ($renewals) {
-            $latest = $renewals[0];
-            $html .= '<hr>续费状态：' . $escape($latest['state'])
-                . '<br>续费结果：' . $escape($latest['last_code']);
-        }
-        return $html . '</div>';
+    }
+
+    /** Native admin instance-operation area. */
+    public function adminAreaModuleOperate($params = [])
+    {
+        return ['template' => 'template/admin/module_operate.html'];
     }
 
     public function afterSettle($params)
@@ -251,5 +263,14 @@ class Landcloud
             'status' => 400,
             'msg' => $operation . '尚未开放，请联系本站管理员',
         ];
+    }
+
+    private function hostId($params)
+    {
+        $host = $params['host'] ?? $params;
+        if (is_object($host) && method_exists($host, 'toArray')) {
+            $host = $host->toArray();
+        }
+        return (int)(is_array($host) ? ($host['id'] ?? 0) : 0);
     }
 }

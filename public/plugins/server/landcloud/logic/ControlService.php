@@ -14,6 +14,12 @@ final class ControlService
         $this->syncHost($context, $service);
         $plan = $context['plan'];
         $delivery = $context['delivery'];
+        $hostName = empty($service['_degraded'])
+            ? $this->nativeHostName($service['name'] ?? '')
+            : '';
+        if ($hostName === '') {
+            $hostName = (string)$context['host']['name'];
+        }
         $password = $delivery
             ? (function_exists('aes_password_decode')
                 ? (string)aes_password_decode((string)$delivery['password_encrypted']) : '')
@@ -33,17 +39,9 @@ final class ControlService
         $location = trim((string)($plan['location'] ?? ''));
         $bw = $this->bandwidthValue($plan['bandwidth'] ?? '');
         $image = $this->systemImage();
-        $custom = [];
-        if ($delivery && trim((string)$delivery['delivery_note']) !== '') {
-            $custom[] = [
-                'name' => '交付说明',
-                'type' => 'textarea',
-                'value' => (string)$delivery['delivery_note'],
-            ];
-        }
         return [
             'order_id' => (int)$context['host']['order_id'],
-            'domain' => (string)$context['host']['name'],
+            'domain' => $hostName,
             'domainstatus' => (string)$context['host']['status'],
             'ip' => $ips ? $ips[0] : '',
             'additional_ip' => implode(';', array_slice($ips, 1)),
@@ -83,8 +81,8 @@ final class ControlService
                 'id' => 1,
                 'city' => '',
                 'area' => $location,
-                'country' => $location !== '' ? $location : '上游',
-                'country_name' => $location !== '' ? $location : '上游',
+                'country' => $location !== '' ? $location : '其他',
+                'country_name' => $location !== '' ? $location : '其他',
                 'iso' => $this->countryIso($location),
             ],
             'image' => $image,
@@ -96,10 +94,36 @@ final class ControlService
                 'custom_rand_password_rule' => 0,
                 'default_password_length' => 12,
             ],
-            'custom_show' => $custom,
+            'custom_show' => [],
             'optional_memory' => (object)[],
             'optional_disk' => (object)[],
             'optional_gpu' => (object)[],
+        ];
+    }
+
+    /** Pull the upstream service into native IDCsmart host and delivery fields. */
+    public function adminSync($hostId)
+    {
+        $host = Db::name('host')->where('id', (int)$hostId)->where('is_delete', 0)->find();
+        if (!$host) {
+            throw new \DomainException('产品实例不存在');
+        }
+        $detail = $this->detail((int)$hostId, (int)$host['client_id']);
+        $additional = trim((string)$detail['additional_ip']);
+        return [
+            'dedicate_ip' => (string)$detail['ip'],
+            'assign_ip' => $additional,
+            'ip_num' => (int)$detail['ip_num'],
+            'power_status' => (string)$detail['power_status'],
+            'image_icon' => (string)$detail['image']['icon'],
+            'image_name' => (string)$detail['image']['name'],
+            'username' => (string)$detail['username'],
+            'password' => (string)$detail['password'],
+            'port' => (int)$detail['port'],
+            'area' => (string)($detail['data_center']['area'] ?? ''),
+            'city' => (string)($detail['data_center']['city'] ?? ''),
+            'country_id' => 0,
+            'base_info' => '',
         ];
     }
 
@@ -181,7 +205,7 @@ final class ControlService
             $this->idempotencyKey('console')
         );
         if ($session['expires_at'] <= time()) {
-            throw new \DomainException('上游控制台链接已过期');
+            throw new \DomainException('控制台链接已过期，请返回产品页重新打开');
         }
         $token = bin2hex(random_bytes(24));
         Cache::set('landcloud_console_' . $token, $session['launch_url'], max(30, $session['expires_at'] - time()));
@@ -318,7 +342,7 @@ final class ControlService
         $product = Db::name('product')->where('id', (int)$host['product_id'])->find();
         $mapping = NativePurchaseBinding::resolve($host, $product);
         if (!$mapping) {
-            throw new \DomainException('该产品不是 KT 上游实例');
+            throw new \DomainException('该产品暂不支持此操作');
         }
         $purchase = Db::name('module_landcloud_purchase')->where('host_id', $hostId)
             ->where('client_id', $clientId)->find();
@@ -329,7 +353,7 @@ final class ControlService
         }
         $plan = json_decode((string)$purchase['plan_snapshot'], true);
         if (!is_array($plan)) {
-            throw new \DomainException('上游套餐快照无效');
+            throw new \DomainException('产品配置异常，请联系管理员');
         }
         return [
             'host' => $host,
@@ -403,6 +427,12 @@ final class ControlService
     private function syncHost(array $context, array $service)
     {
         $updates = [];
+        $hostName = empty($service['_degraded'])
+            ? $this->nativeHostName($service['name'] ?? '')
+            : '';
+        if ($hostName !== '' && $hostName !== (string)$context['host']['name']) {
+            $updates['name'] = $hostName;
+        }
         if (in_array($service['status'], ['active', 'grace'], true)
             && (int)$service['expires_at'] > 0) {
             $updates['due_time'] = (int)$service['expires_at'];
@@ -418,6 +448,15 @@ final class ControlService
             $updates['update_time'] = time();
             Db::name('host')->where('id', (int)$context['host']['id'])->update($updates);
         }
+    }
+
+    private function nativeHostName($name)
+    {
+        $name = preg_replace('/[\x00-\x1F\x7F]/u', '', trim((string)$name));
+        if (!is_string($name) || !preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$/D', $name)) {
+            return '';
+        }
+        return $name;
     }
 
     private function saveControl($hostId, $serviceId, $operation, array $result)
@@ -451,7 +490,7 @@ final class ControlService
         }
         $task = $context['client']->task((string)$row['task_id']);
         if ($task['service_id'] !== '' && $task['service_id'] !== $context['service_id']) {
-            throw new \DomainException('上游操作任务与实例不一致');
+            throw new \DomainException('操作状态异常，请稍后重试');
         }
         $state = $task['status'] === 'completed' ? 'completed'
             : ($task['status'] === 'failed' ? 'failed' : 'running');
@@ -462,8 +501,15 @@ final class ControlService
             'next_at' => time() + 3,
             'updated_at' => time(),
         ]);
-        if ($state === 'completed' && $row['operation'] === 'reset_password' && $context['delivery']) {
-            $this->refreshCredentials($context);
+        if ($state === 'completed'
+            && in_array($row['operation'], ['reset_password', 'reinstall'], true)
+            && $context['delivery']) {
+            try {
+                $this->refreshCredentials($context);
+            } catch (\Throwable $e) {
+                // The task is already complete; keep status polling available if
+                // the new credentials need a short additional propagation delay.
+            }
         }
     }
 
