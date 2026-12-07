@@ -47,7 +47,10 @@ class RenewalService
         if (!$product) {
             throw new \DomainException('商品不存在');
         }
-        $price = $this->amount($product['price'] ?? null);
+        $price = $this->amount($host['renew_amount'] ?? 0);
+        if ($this->compare($price, '0.00') <= 0) {
+            $price = $this->amount($product['price'] ?? null);
+        }
         if ($this->compare($price, '0.00') <= 0) {
             throw new \DomainException('商品续费价格无效');
         }

@@ -29,9 +29,7 @@ final class ControlService
         }
         $plan = $context['plan'];
         $delivery = $context['delivery'];
-        $hostName = $provisioned && empty($service['_degraded'])
-            ? $this->nativeServiceIdentifier($service['id'] ?? '')
-            : '';
+        $hostName = trim((string)($context['product']['name'] ?? ''));
         if ($hostName === '') {
             $hostName = (string)$context['host']['name'];
         }
@@ -106,7 +104,9 @@ final class ControlService
             'config' => [
                 'reinstall_sms_verify' => 0,
                 'reset_password_sms_verify' => 0,
-                'manual_resource' => 1,
+                // KT controls the instance through the provider API, so let the
+                // native detail page render its resource and flow sections.
+                'manual_resource' => 0,
                 'manual_resource_control_mode' => '',
                 'custom_rand_password_rule' => 0,
                 'default_password_length' => 12,
@@ -639,10 +639,13 @@ final class ControlService
     public function emptyFlow()
     {
         return [
-            'total' => '不限',
-            'used' => '0',
-            'leave' => '不限',
-            'reset_flow_date' => '',
+            // Temporary native placeholder until the upstream traffic API is available.
+            // Numeric values stay zero so IDCsmart treats the flow as unlimited and
+            // does not trigger limits or suspend the instance.
+            'total' => '100%',
+            'used' => '0%',
+            'leave' => '100%',
+            'reset_flow_date' => '--',
             'total_num' => 0,
             'used_num' => 0,
             'base_flow' => 0,
