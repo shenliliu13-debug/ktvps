@@ -106,6 +106,9 @@ final class ComputePresetConfig
         if ($cycleId < 1) {
             throw new \DomainException('购买配置缺少原生计费周期');
         }
+        if (self::ensureDisplaySpecValues($productId, $plan, $cycleId)) {
+            $changed = true;
+        }
 
         $expected = [[
             'id' => self::BASE_PRESET_ID,
@@ -213,6 +216,33 @@ final class ComputePresetConfig
         }
 
         return $changed;
+    }
+
+    /**
+     * Customer-safe labels used by the cart adapter. The purchase preset stays
+     * the only submitted configuration; CPU and memory are display-only and
+     * must never allow a customer to construct an unsupported combination.
+     */
+    public static function displayMappings(array $plan)
+    {
+        $baseCpu = self::displayCpu($plan['cpu'] ?? '');
+        $baseMemory = self::displayMemory($plan['memory'] ?? '');
+        if ($baseCpu === '' || $baseMemory === '') {
+            return [];
+        }
+        $mappings = [[
+            'label' => self::baseLabel($plan),
+            'cpu' => $baseCpu,
+            'memory' => $baseMemory,
+        ]];
+        foreach (self::presets($plan) as $preset) {
+            $mappings[] = [
+                'label' => self::presetLabel($preset),
+                'cpu' => max(0, (int)$preset['cores']) . ' 核',
+                'memory' => max(0, (int)$preset['memory_gb']) . ' GB',
+            ];
+        }
+        return $mappings;
     }
 
     /**
@@ -752,6 +782,79 @@ final class ComputePresetConfig
         $memory = PlanNamer::clientText($plan['memory'] ?? '');
         $spec = trim($cpu . ($cpu !== '' && $memory !== '' ? ' / ' : '') . $memory);
         return $spec === '' ? '基础配置' : '基础配置（' . $spec . '）';
+    }
+
+    /**
+     * Add zero-priced CPU/memory display values for every selectable purchase
+     * preset. Existing administrator pricing and labels are left untouched.
+     */
+    private static function ensureDisplaySpecValues($productId, array $plan, $cycleId)
+    {
+        $values = [
+            'cpu' => [],
+            'memory' => [],
+        ];
+        $baseCpu = self::displayCpu($plan['cpu'] ?? '');
+        $baseMemory = self::displayMemory($plan['memory'] ?? '');
+        if ($baseCpu !== '') {
+            $values['cpu'][] = $baseCpu;
+        }
+        if ($baseMemory !== '') {
+            $values['memory'][] = $baseMemory;
+        }
+        foreach (self::presets($plan) as $preset) {
+            $values['cpu'][] = max(0, (int)$preset['cores']) . ' 核';
+            $values['memory'][] = max(0, (int)$preset['memory_gb']) . ' GB';
+        }
+
+        $changed = false;
+        foreach ($values as $key => $items) {
+            $items = array_values(array_unique(array_filter($items, function ($value) {
+                return $value !== '';
+            })));
+            if (!$items) {
+                continue;
+            }
+            $option = Db::name('module_idcsmart_common_product_configoption')
+                ->where('product_id', (int)$productId)
+                ->where('option_name', ProductConfig::FIELDS[$key])
+                ->find();
+            if (!$option || (int)$option['hidden'] !== 0) {
+                continue;
+            }
+            $optionId = (int)$option['id'];
+            $existing = Db::name('module_idcsmart_common_product_configoption_sub')
+                ->where('product_configoption_id', $optionId)
+                ->column('id', 'option_name');
+            foreach ($items as $value) {
+                if (isset($existing[$value])) {
+                    continue;
+                }
+                $result = (new IdcsmartCommonProductConfigoptionSubModel())->createConfigoptionSub([
+                    'configoption_id' => $optionId,
+                    'option_name' => $value,
+                ]);
+                self::success($result, '补充' . ProductConfig::FIELDS[$key] . '展示值失败');
+                $subId = (int)Db::name('module_idcsmart_common_product_configoption_sub')
+                    ->where('product_configoption_id', $optionId)
+                    ->where('option_name', $value)
+                    ->value('id');
+                self::writeCyclePrice($subId, (int)$cycleId, '0.00');
+                $existing[$value] = $subId;
+                $changed = true;
+            }
+        }
+        return $changed;
+    }
+
+    private static function displayCpu($value)
+    {
+        return PlanNamer::clientText($value);
+    }
+
+    private static function displayMemory($value)
+    {
+        return PlanNamer::clientText($value);
     }
 
     private static function writeCyclePrice($subId, $cycleId, $amount)

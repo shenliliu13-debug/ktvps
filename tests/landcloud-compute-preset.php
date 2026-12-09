@@ -104,6 +104,16 @@ namespace {
         'Preset label is incorrect');
     check(ComputePresetConfig::baseLabel($plan) === '基础配置（1 core / 1 GB）',
         'Base option label is incorrect');
+    $displayMappings = ComputePresetConfig::displayMappings($plan);
+    check(count($displayMappings) === 2, 'Compute display mappings are incomplete');
+    check($displayMappings[0]['label'] === '基础配置（1 core / 1 GB）'
+        && $displayMappings[0]['cpu'] === '1 core'
+        && $displayMappings[0]['memory'] === '1 GB',
+        'Base compute display mapping is incorrect');
+    check($displayMappings[1]['label'] === '2 核 / 4 GB'
+        && $displayMappings[1]['cpu'] === '2 核'
+        && $displayMappings[1]['memory'] === '4 GB',
+        'Preset compute display mapping is incorrect');
     check(ComputePresetConfig::selectionIdForPlan($plan) === 'base',
         'Legacy purchase snapshot was not mapped to the base option');
     $upgradedPlan = $plan;
