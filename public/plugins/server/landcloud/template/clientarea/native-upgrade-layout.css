@@ -1,0 +1,19 @@
+/* Compute presets are fixed-quantity packages; only their display is adapted. */
+.upgrade-dialog .landcloud-compute-upgrade .config-number .el-input-number__increase,
+.upgrade-dialog .landcloud-compute-upgrade .config-number .el-input-number__decrease {
+  display: none !important;
+}
+
+.upgrade-dialog .landcloud-compute-upgrade .config-number .el-input__inner {
+  padding-right: 8px !important;
+  padding-left: 8px !important;
+  text-align: center;
+}
+
+.upgrade-dialog .landcloud-compute-upgrade .tip-box .tip {
+  display: none !important;
+}
+
+.upgrade-dialog .landcloud-hide-upgrade-option {
+  display: none !important;
+}

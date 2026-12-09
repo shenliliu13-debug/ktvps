@@ -102,6 +102,8 @@ namespace {
 
     check(ComputePresetConfig::presetLabel($plan['compute_presets'][0]) === '2 核 / 4 GB',
         'Preset label is incorrect');
+    check(ComputePresetConfig::upgradePresetLabel($plan['compute_presets'][0]) === '2核4G',
+        'Upgrade preset label is incorrect');
     check(ComputePresetConfig::baseLabel($plan) === '基础配置（1 core / 1 GB）',
         'Base option label is incorrect');
     $displayMappings = ComputePresetConfig::displayMappings($plan);

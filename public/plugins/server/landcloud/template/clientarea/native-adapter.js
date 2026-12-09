@@ -115,6 +115,50 @@
     window.applyPromoCode = wrapped;
   }
 
+  function adaptNativeUpgradeDisplay() {
+    const dialog = document.querySelector(".upgrade-dialog");
+    if (!dialog) {
+      return;
+    }
+    const formLabels = dialog.querySelectorAll(".el-form-item__label");
+    let formItem = null;
+    for (let index = 0; index < formLabels.length; index += 1) {
+      const text = (formLabels[index].textContent || "").trim();
+      if (text === "添加内存" || text === "升级配置") {
+        formItem = formLabels[index].closest(".el-form-item");
+        if (text === "添加内存") {
+          formLabels[index].textContent = "升级配置";
+        }
+        break;
+      }
+    }
+    if (!formItem) {
+      return;
+    }
+    formItem.classList.add("landcloud-compute-upgrade");
+    for (let index = 0; index < formLabels.length; index += 1) {
+      if ((formLabels[index].textContent || "").trim() !== "防御") {
+        continue;
+      }
+      const defenseItem = formLabels[index].closest(".el-form-item");
+      if (defenseItem) {
+        defenseItem.classList.add("landcloud-hide-upgrade-option");
+      }
+    }
+  }
+
+  let upgradeDisplayScheduled = false;
+  function scheduleUpgradeDisplay() {
+    if (upgradeDisplayScheduled) {
+      return;
+    }
+    upgradeDisplayScheduled = true;
+    window.requestAnimationFrame(function () {
+      upgradeDisplayScheduled = false;
+      adaptNativeUpgradeDisplay();
+    });
+  }
+
   let lastUpgradeQuote = null;
   let pendingUpgradeQuote = null;
 
@@ -387,14 +431,33 @@
     toggleCancellation(button);
   }, true);
 
+  document.addEventListener("input", function (event) {
+    if (event.target && event.target.closest
+      && event.target.closest(".upgrade-dialog")) {
+      scheduleUpgradeDisplay();
+    }
+  }, true);
+
+  document.addEventListener("click", function (event) {
+    if (event.target && event.target.closest
+      && (event.target.closest(".upgrade-dialog")
+        || event.target.closest(".el-select-dropdown__item"))) {
+      scheduleUpgradeDisplay();
+      window.setTimeout(scheduleUpgradeDisplay, 0);
+      window.setTimeout(scheduleUpgradeDisplay, 80);
+    }
+  }, true);
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", function () {
       tidyNativeActions();
       refreshNativeCredentials();
+      scheduleUpgradeDisplay();
     });
   } else {
     tidyNativeActions();
     refreshNativeCredentials();
+    scheduleUpgradeDisplay();
   }
   window.setTimeout(refreshNativeCredentials, 0);
 
@@ -408,6 +471,7 @@
       window.requestAnimationFrame(function () {
         scheduled = false;
         tidyNativeActions();
+        adaptNativeUpgradeDisplay();
       });
     });
     observer.observe(document.documentElement, { childList: true, subtree: true });

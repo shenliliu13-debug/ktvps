@@ -231,11 +231,15 @@ class Landcloud
         $html = View::fetch($template);
         $adapterFile = WEB_ROOT . 'plugins/server/landcloud/template/clientarea/native-adapter.js';
         $adapterVersion = Version::CURRENT . '-' . (string)@filemtime($adapterFile);
+        $layoutCssFile = WEB_ROOT . 'plugins/server/landcloud/template/clientarea/native-upgrade-layout.css';
+        $layoutCssVersion = Version::CURRENT . '-' . (string)@filemtime($layoutCssFile);
+        $layoutCss = '<link rel="stylesheet" href="/plugins/server/landcloud/template/clientarea/native-upgrade-layout.css'
+            . '?v=' . rawurlencode($layoutCssVersion) . '">';
         $adapter = '<script src="/plugins/server/landcloud/template/clientarea/native-adapter.js'
             . '?v=' . rawurlencode($adapterVersion) . '"></script>';
         $html = preg_replace(
             '/(<script\s+src="[^"]*\/js\/dcimDetail\.js"[^>]*><\/script>)/i',
-            '$1' . $adapter,
+            '$1' . $layoutCss . $adapter,
             $html,
             1
         );

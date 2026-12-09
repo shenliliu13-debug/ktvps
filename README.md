@@ -2,14 +2,14 @@
 
 KT 供应商 IDCsmart 模块发布仓库。
 
-当前版本：`0.8.1`
+当前版本：`0.8.2`
 
 换电脑、继续开发、部署和了解未完成事项，请先阅读 [HANDOFF.md](HANDOFF.md)。
 
 ## 安装包
 
-- [landcloud-0.8.1.zip](release/landcloud-0.8.1.zip)
-- SHA-256：`55FBFE85987D442A1E062A5F5E305D5BE795F2DFCBAD20EDC63260E86F18B006`
+- [landcloud-0.8.2.zip](release/landcloud-0.8.2.zip)
+- SHA-256：`B244AB2100B6AB0DB437736550DD691233E68F952810A8C479283C0705739035`
 
 安装包包含以下两个目录：
 

@@ -375,7 +375,7 @@ final class ComputePresetConfig
             }
             $items[] = [
                 'id' => $subId,
-                'value' => self::presetLabel($preset),
+                'value' => self::upgradePresetLabel($preset),
                 'checked' => false,
                 'other_config' => [
                     'memory' => 1,
@@ -774,6 +774,12 @@ final class ComputePresetConfig
     {
         return max(0, (int)$preset['cores']) . ' 核 / '
             . max(0, (int)$preset['memory_gb']) . ' GB';
+    }
+
+    public static function upgradePresetLabel(array $preset)
+    {
+        return max(0, (int)$preset['cores']) . '核'
+            . max(0, (int)$preset['memory_gb']) . 'G';
     }
 
     public static function baseLabel(array $plan)
