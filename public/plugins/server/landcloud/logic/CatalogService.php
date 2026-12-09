@@ -59,6 +59,8 @@ class CatalogService
                 'memory' => $plan['memory'],
                 'disk' => $plan['disk'],
                 'bandwidth' => $plan['bandwidth'],
+                'traffic' => (string)($plan['traffic'] ?? ''),
+                'resource_type' => (string)($plan['resource_type'] ?? ''),
                 'currency' => $planCurrency,
                 'initial_price' => PlanNamer::cents($plan['initial_price_cents']),
                 'renewal_price' => PlanNamer::cents($plan['renewal_price_cents']),
@@ -66,6 +68,9 @@ class CatalogService
                 'available' => (int)$plan['available'],
                 'purchase_enabled' => (bool)$plan['purchase_enabled'],
                 'availability_unverified' => (bool)$plan['availability_unverified'],
+                'compute_upgrade_enabled' => (bool)($plan['compute_upgrade_enabled'] ?? false),
+                'compute_preset_count' => is_array($plan['compute_presets'] ?? null)
+                    ? count($plan['compute_presets']) : 0,
                 'can_import' => $existing !== null || $blocked === '',
                 'blocked_reason' => $existing !== null ? '' : $blocked,
                 'default_name' => PlanNamer::defaultName($plan),
@@ -124,6 +129,7 @@ class CatalogService
                 'plan' => $plan,
                 'name' => $name,
                 'sale_price' => PlanNamer::salePrice($item['sale_price'] ?? ''),
+                'pricing' => self::pricingInput($item),
             ];
         }
 
@@ -148,6 +154,31 @@ class CatalogService
                         }
                         NativeMenuBinding::attach((int)$product['id']);
                         NativeProductFactory::ensurePresetSystem((int)$product['id']);
+                        $oldPlan = json_decode((string)$mapping['plan_snapshot'], true);
+                        $storedPlan = ComputePresetConfig::withPricingMetadata(
+                            $plan,
+                            $product['price'],
+                            self::existingPricing($plan, $product['price'], $oldPlan)
+                        );
+                        ComputePresetConfig::ensure(
+                            (int)$product['id'],
+                            $storedPlan,
+                            $product['price']
+                        );
+                        Db::name('module_landcloud_product')
+                            ->where('id', (int)$mapping['id'])
+                            ->update([
+                                'plan_snapshot' => json_encode(
+                                    $storedPlan,
+                                    JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+                                ),
+                                'currency' => $plan['currency'],
+                                'upstream_initial_price_cents' => (int)$plan['initial_price_cents'],
+                                'upstream_renewal_price_cents' => (int)$plan['renewal_price_cents'],
+                                'billing_months' => (int)($plan['billing_months'] ?? 0),
+                                'period_days' => (int)($plan['period_days'] ?? 0),
+                                'updated_at' => time(),
+                            ]);
                         if (trim((string)$product['description']) === '' && $description !== '') {
                             Db::name('product')->where('id', (int)$product['id'])->update([
                                 'description' => $description,
@@ -171,6 +202,11 @@ class CatalogService
                 }
 
                 $salePrice = (float)$entry['sale_price'];
+                $storedPlan = ComputePresetConfig::withPricingMetadata(
+                    $plan,
+                    $salePrice,
+                    $entry['pricing']
+                );
                 $cycle = PlanNamer::cycle($plan);
                 $periodDays = (int)($plan['period_days'] ?? 0);
                 $billingMonths = (int)($plan['billing_months'] ?? 0);
@@ -185,13 +221,17 @@ class CatalogService
                     'description' => $description,
                     'spec' => $nativeConfig,
                     'hidden' => 0,
+                    'plan' => $storedPlan,
                 ]);
                 $now = time();
                 Db::name('module_landcloud_product')->insert([
                     'server_id' => $this->serverId,
                     'plan_id' => $plan['id'],
                     'product_id' => $productId,
-                    'plan_snapshot' => json_encode($plan, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    'plan_snapshot' => json_encode(
+                        $storedPlan,
+                        JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+                    ),
                     'currency' => $plan['currency'],
                     'upstream_initial_price_cents' => (int)$plan['initial_price_cents'],
                     'upstream_renewal_price_cents' => (int)$plan['renewal_price_cents'],
@@ -218,6 +258,39 @@ class CatalogService
                 })),
             ];
         });
+    }
+
+    private static function pricingInput(array $item)
+    {
+        $mode = isset($item['pricing_mode']) && is_string($item['pricing_mode'])
+            ? strtolower(trim($item['pricing_mode'])) : '';
+        if ($mode === '') {
+            return [];
+        }
+        if (!in_array($mode, ['fixed', 'percent'], true)
+            || !isset($item['pricing_value'])
+            || !is_numeric($item['pricing_value'])) {
+            throw new \InvalidArgumentException('计价规则格式无效');
+        }
+        return [
+            'mode' => $mode,
+            'value' => (float)$item['pricing_value'],
+        ];
+    }
+
+    private static function existingPricing(array $plan, $salePrice, $oldPlan)
+    {
+        $pricing = is_array($oldPlan)
+            ? ComputePresetConfig::pricingFromPlan($oldPlan) : [];
+        if (!$pricing) {
+            return [];
+        }
+        try {
+            ComputePresetConfig::normalizePricing($plan, $salePrice, $pricing);
+            return $pricing;
+        } catch (\DomainException $e) {
+            return [];
+        }
     }
 
 }

@@ -94,6 +94,11 @@ final class NativeProductFactory
                 'amount' => $salePrice,
             ]), '创建商品计费周期失败');
             self::ensureCycleRatio($common, $productId);
+            ComputePresetConfig::ensure(
+                $productId,
+                is_array($data['plan'] ?? null) ? $data['plan'] : [],
+                $salePrice
+            );
             $common->updateProductMinPrice($productId);
             $model->setPriceCycle($productId, $salePrice, $cycle);
 
@@ -163,6 +168,41 @@ final class NativeProductFactory
             } catch (\Throwable $e) {
                 throw new \RuntimeException(
                     '商品 #' . (int)$productId . ' 的操作系统配置回填失败',
+                    0,
+                    $e
+                );
+            }
+        }
+        return $updated;
+    }
+
+    public static function backfillComputePresetOptions()
+    {
+        $rows = Db::name('module_landcloud_product')
+            ->field('product_id,plan_snapshot')
+            ->select()
+            ->toArray();
+        $updated = 0;
+        foreach ($rows as $row) {
+            $plan = json_decode((string)$row['plan_snapshot'], true);
+            $product = Db::name('product')
+                ->where('id', (int)$row['product_id'])
+                ->field('id,price')
+                ->find();
+            if (!is_array($plan) || !$product) {
+                continue;
+            }
+            try {
+                if (ComputePresetConfig::ensure(
+                    (int)$product['id'],
+                    $plan,
+                    $product['price']
+                )) {
+                    $updated++;
+                }
+            } catch (\Throwable $e) {
+                throw new \RuntimeException(
+                    '商品 #' . (int)$product['id'] . ' 的购买配置回填失败',
                     0,
                     $e
                 );

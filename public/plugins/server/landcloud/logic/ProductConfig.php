@@ -41,6 +41,11 @@ class ProductConfig
                 break;
             }
         }
+        if ($traffic === '' && isset($plan['traffic_quota_gb']) && is_int($plan['traffic_quota_gb'])) {
+            $traffic = $plan['traffic_quota_gb'] === 0
+                ? '不限'
+                : $plan['traffic_quota_gb'] . ' GB';
+        }
         return [
             'location' => PlanNamer::clientText($plan['location'] ?? ''),
             'os' => PresetSystem::NAME,

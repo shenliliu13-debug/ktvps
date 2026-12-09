@@ -24,6 +24,8 @@ Route::group('console/v1', function () {
     Route::get('landcloud/:id/flow', $cloud . 'flow');
     Route::get('landcloud/:id/log', $cloud . 'log');
     Route::get('landcloud/:id/renew/auto', $cloud . 'autoRenewStatus');
+    Route::post('landcloud/:id/upgrade/quote', '\\server\\landcloud\\controller\\home\\UpgradeController@quote');
+    Route::post('landcloud/:id/upgrade/order', '\\server\\landcloud\\controller\\home\\UpgradeController@order');
 
     Route::group('', function () use ($cloud) {
         Route::post('landcloud/:id/on', $cloud . 'on');

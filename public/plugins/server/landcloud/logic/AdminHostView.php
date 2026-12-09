@@ -20,8 +20,21 @@ final class AdminHostView
         $ip = $context['ip'];
         $image = PresetSystem::image();
         $location = trim((string)($plan['location'] ?? ''));
+        $computePreset = is_array($plan['_landcloud_compute_preset'] ?? null)
+            && isset($plan['_landcloud_compute_preset']['cores'], $plan['_landcloud_compute_preset']['memory_gb'])
+            ? $plan['_landcloud_compute_preset'] : null;
+        $cpu = $computePreset
+            ? (int)$computePreset['cores'] . ' 核'
+            : (string)($plan['cpu'] ?? '');
+        $memory = $computePreset
+            ? (int)$computePreset['memory_gb'] . ' GB'
+            : (string)($plan['memory'] ?? '');
+        $traffic = trim((string)($plan['traffic'] ?? ''));
+        if ($traffic === '' && isset($plan['traffic_quota_gb']) && is_int($plan['traffic_quota_gb'])) {
+            $traffic = $plan['traffic_quota_gb'] === 0 ? '不限' : $plan['traffic_quota_gb'] . ' GB';
+        }
 
-        return [[
+        $sections = [[
             'name' => '基础配置',
             'field' => [
                 self::field('数据中心', 'data_center', $location !== '' ? $location : '其他', true),
@@ -32,8 +45,8 @@ final class AdminHostView
             'name' => '机型规格',
             'field' => [
                 self::field('型号', 'model_config_name', (string)($plan['name'] ?? ''), true),
-                self::field('处理器', 'model_config_cpu', (string)($plan['cpu'] ?? ''), true),
-                self::field('内存', 'model_config_memory', (string)($plan['memory'] ?? ''), true),
+                self::field('处理器', 'model_config_cpu', $cpu, true),
+                self::field('内存', 'model_config_memory', $memory, true),
                 self::field('硬盘', 'model_config_disk', (string)($plan['disk'] ?? ''), true),
                 self::field('操作系统', 'image', $image['name'], true),
             ],
@@ -42,13 +55,18 @@ final class AdminHostView
             'field' => [
                 self::field('线路', 'line', $location !== '' ? $location : '默认线路', true),
                 self::field('带宽', 'bw', (string)($plan['bandwidth'] ?? ''), true),
-                self::field('流量', 'flow', (string)($plan['traffic'] ?? ''), true),
+                self::field('流量', 'flow', $traffic, true),
                 self::field('IP数量', 'ip_num', (string)(int)($ip['ip_num'] ?? 0), true),
                 self::field('IP地址', 'ip', (string)($ip['dedicate_ip'] ?? '')),
                 self::field('附加IP', 'additional_ip', (string)($ip['assign_ip'] ?? '')),
                 self::field('端口', 'port', (string)(int)($addition['port'] ?? 22), true),
             ],
         ]];
+        $upgrade = self::upgradeFields((int)$hostId);
+        if ($upgrade !== null) {
+            $sections[] = $upgrade;
+        }
+        return $sections;
     }
 
     public static function save($hostId, array $input)
@@ -134,6 +152,53 @@ final class AdminHostView
             'key' => $key,
             'value' => $value,
             'disable' => (bool)$disabled,
+        ];
+    }
+
+    private static function upgradeFields($hostId)
+    {
+        $rows = UpgradeRuntime::adminStatus($hostId);
+        if (!$rows) {
+            return null;
+        }
+        $row = $rows[0];
+        $labels = [
+            'quoted' => '待付款',
+            'ready' => '待提交',
+            'submitting' => '提交中',
+            'processing' => '升级处理中',
+            'uncertain' => '等待核对',
+            'delivered' => '已完成',
+            'failed_confirmed' => '失败',
+            'manual_review' => '待人工核实',
+        ];
+        $state = (string)($row['state'] ?? '');
+        $fields = [
+            self::field(
+                '目标配置',
+                'landcloud_upgrade_target',
+                (int)($row['to_cores'] ?? 0) . ' 核 / '
+                    . (int)($row['to_memory_gb'] ?? 0) . ' GB',
+                true
+            ),
+            self::field(
+                '处理状态',
+                'landcloud_upgrade_state',
+                $labels[$state] ?? '待核实',
+                true
+            ),
+        ];
+        if ($state === 'manual_review') {
+            $fields[] = self::field(
+                '处理提示',
+                'landcloud_upgrade_notice',
+                UpgradeRules::adminFailureNotice($row['last_code'] ?? ''),
+                true
+            );
+        }
+        return [
+            'name' => '配置升级',
+            'field' => $fields,
         ];
     }
 }

@@ -48,6 +48,163 @@
       });
   };
 
+  function upgradeInput(params) {
+    const input = {};
+    if (params && typeof params.optional_memory === "object" && params.optional_memory) {
+      input.optional_memory = { ...params.optional_memory };
+    }
+    if (params && typeof params.toString === "function") {
+      const optionalMemory = {};
+      const query = String(params.toString());
+      query.split("&").forEach(function (pair) {
+        const parts = pair.split("=");
+        let key = parts[0] || "";
+        let value = parts[1] || "";
+        try {
+          key = decodeURIComponent(key.replace(/\+/g, " "));
+          value = decodeURIComponent(value.replace(/\+/g, " "));
+        } catch (error) {
+          return;
+        }
+        const match = /^optional_memory\[(\d+)\]$/.exec(key);
+        if (match) {
+          optionalMemory[match[1]] = Number(value);
+        }
+      });
+      if (Object.keys(optionalMemory).length > 0) {
+        input.optional_memory = optionalMemory;
+      }
+    }
+    return input;
+  }
+
+  function rejectNativeFailure(error) {
+    const response = error && error.response && error.response.data;
+    if (response && response.status !== 200) {
+      return Promise.reject({ data: response });
+    }
+    return Promise.reject({
+      data: {
+        status: 400,
+        msg: (response && response.msg) || (error && error.message) || "升级操作未完成，请稍后重试",
+      },
+    });
+  }
+
+  function adaptEmptyUpgradePromo() {
+    const applyPromoCode = window.applyPromoCode;
+    if (typeof applyPromoCode !== "function" || applyPromoCode.__landcloudWrapped) {
+      return;
+    }
+    const wrapped = function (params) {
+      if (!params || String(params.promo_code || "").trim() === "") {
+        return Promise.resolve({
+          data: {
+            status: 200,
+            msg: "ok",
+            data: {
+              discount: 0,
+              exclude_with_client_level: 0,
+            },
+          },
+        });
+      }
+      return applyPromoCode(params);
+    };
+    wrapped.__landcloudWrapped = true;
+    window.applyPromoCode = wrapped;
+  }
+
+  let lastUpgradeQuote = null;
+  let pendingUpgradeQuote = null;
+
+  function cachedUpgradeQuote(key) {
+    if (!lastUpgradeQuote || lastUpgradeQuote.key !== key) {
+      return null;
+    }
+    if (Date.now() - lastUpgradeQuote.at > 5000) {
+      lastUpgradeQuote = null;
+      return null;
+    }
+    return lastUpgradeQuote.response;
+  }
+
+  window.upgradePackagePrice = function (id, params) {
+    adaptEmptyUpgradePromo();
+    const input = upgradeInput(params);
+    if (!input.optional_memory) {
+      return Promise.reject({ data: { status: 400, msg: "请选择要升级的配置" } });
+    }
+    const key = JSON.stringify(input);
+    const cached = cachedUpgradeQuote(key);
+    if (cached) {
+      return Promise.resolve(cached);
+    }
+    if (pendingUpgradeQuote && pendingUpgradeQuote.key === key) {
+      return pendingUpgradeQuote.promise;
+    }
+    let request;
+    request = Axios.post(`/landcloud/${Number(id)}/upgrade/quote`, input)
+      .then(function (response) {
+        const body = response && response.data ? response.data : {};
+        if (body.status !== 200 || !body.data) {
+          return Promise.reject({ data: body });
+        }
+        const nativeResponse = {
+          data: {
+            status: 200,
+            msg: body.msg || "ok",
+            data: {
+              price: Number(body.data.price),
+              discount: 0,
+              price_difference_client_level_discount: 0,
+            },
+          },
+        };
+        lastUpgradeQuote = {
+          key,
+          at: Date.now(),
+          response: nativeResponse,
+        };
+        return nativeResponse;
+      })
+      .catch(function (error) {
+        const response = error && error.response && error.response.data;
+        const duplicate = response && response.status === 400
+          && response.msg === "重复请求";
+        if (duplicate) {
+          const recent = cachedUpgradeQuote(key);
+          if (recent) {
+            return recent;
+          }
+        }
+        return rejectNativeFailure(error);
+      })
+      .finally(function () {
+        if (pendingUpgradeQuote && pendingUpgradeQuote.promise === request) {
+          pendingUpgradeQuote = null;
+        }
+      });
+    pendingUpgradeQuote = { key, promise: request };
+    return request;
+  };
+
+  window.upgradeOrder = function (params) {
+    const input = upgradeInput(params);
+    if (!input.optional_memory) {
+      return Promise.reject({ data: { status: 400, msg: "请选择要升级的配置" } });
+    }
+    return Axios.post(`/landcloud/${Number(params && params.id)}/upgrade/order`, input)
+      .then(function (response) {
+        const body = response && response.data ? response.data : {};
+        if (body.status !== 200) {
+          return Promise.reject({ data: body });
+        }
+        return response;
+      })
+      .catch(rejectNativeFailure);
+  };
+
   window.image = function (params) {
     return Axios.get(`/product/${Number(params.id)}/landcloud/image`, { params });
   };
@@ -94,6 +251,14 @@
   window.rennewAuto = function (params) {
     return Axios.put(`/landcloud/${hostId(params)}/renew/auto`, params);
   };
+
+  function refreshNativeCredentials() {
+    if (typeof clientOperateVue === "undefined" || !clientOperateVue
+      || typeof clientOperateVue.getRemoteInfo !== "function") {
+      return;
+    }
+    clientOperateVue.getRemoteInfo();
+  }
 
   let cancellationEnabled = false;
   let cancellationStateKnown = false;
@@ -187,7 +352,7 @@
   };
 
   function tidyNativeActions() {
-    const unsupported = new Set(["升级", "升降级", "救援系统", "退出救援模式"]);
+    const unsupported = new Set(["救援系统", "退出救援模式"]);
     document.querySelectorAll(".manage-item").forEach(function (item) {
       const button = item.querySelector(".item-top-btn");
       const label = button ? button.textContent.trim() : "";
@@ -223,10 +388,15 @@
   }, true);
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", tidyNativeActions);
+    document.addEventListener("DOMContentLoaded", function () {
+      tidyNativeActions();
+      refreshNativeCredentials();
+    });
   } else {
     tidyNativeActions();
+    refreshNativeCredentials();
   }
+  window.setTimeout(refreshNativeCredentials, 0);
 
   if (window.MutationObserver) {
     let scheduled = false;

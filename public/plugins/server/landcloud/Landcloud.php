@@ -8,6 +8,7 @@ use server\landcloud\logic\Schema;
 use server\landcloud\logic\PurchaseRuntime;
 use server\landcloud\logic\AdminHostView;
 use server\landcloud\logic\ControlService;
+use server\landcloud\logic\UpgradeRuntime;
 use server\landcloud\logic\Version;
 use think\facade\View;
 
@@ -155,7 +156,29 @@ class Landcloud
 
     public function changePackage($params)
     {
-        return $this->writeDisabled('套餐变更');
+        $host = $params['host'] ?? [];
+        $hostId = is_object($host) && isset($host->id)
+            ? (int)$host->id
+            : (int)($host['id'] ?? 0);
+        $orderId = (int)($params['order_id'] ?? 0);
+        if ($hostId < 1 || $orderId < 1) {
+            return ['status' => 400, 'msg' => '升级订单或产品实例不存在'];
+        }
+        try {
+            $upgrade = UpgradeRuntime::changePackage($hostId, $orderId);
+            if (($upgrade['state'] ?? '') === 'delivered') {
+                return ['status' => 200, 'msg' => '配置升级已完成'];
+            }
+            if (($upgrade['state'] ?? '') === 'manual_review') {
+                return ['status' => 400, 'msg' => '配置升级待管理员核实'];
+            }
+            if (($upgrade['state'] ?? '') === 'failed_confirmed') {
+                return ['status' => 400, 'msg' => '配置升级失败，请联系管理员处理'];
+            }
+            return ['status' => 200, 'msg' => '配置升级已提交，正在自动核对'];
+        } catch (\Throwable $e) {
+            return ['status' => 400, 'msg' => '配置升级未完成，请联系管理员处理'];
+        }
     }
 
     public function changeProduct($params)
@@ -206,10 +229,12 @@ class Landcloud
             'system_version' => configuration('system_version'),
         ]);
         $html = View::fetch($template);
+        $adapterFile = WEB_ROOT . 'plugins/server/landcloud/template/clientarea/native-adapter.js';
+        $adapterVersion = Version::CURRENT . '-' . (string)@filemtime($adapterFile);
         $adapter = '<script src="/plugins/server/landcloud/template/clientarea/native-adapter.js'
-            . '?v=' . rawurlencode(Version::CURRENT) . '"></script>';
+            . '?v=' . rawurlencode($adapterVersion) . '"></script>';
         $html = preg_replace(
-            '/(<script\s+src="[^"]*\/api\/dcim\.js"[^>]*><\/script>)/i',
+            '/(<script\s+src="[^"]*\/js\/dcimDetail\.js"[^>]*><\/script>)/i',
             '$1' . $adapter,
             $html,
             1

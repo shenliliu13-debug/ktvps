@@ -28,6 +28,19 @@ final class ControlService
             $this->syncHost($context, $service);
         }
         $plan = $context['plan'];
+        $selectionPlan = $plan;
+        $catalogPlan = json_decode((string)($context['mapping']['plan_snapshot'] ?? ''), true);
+        if (is_array($catalogPlan)) {
+            $plan = UpgradeRules::mergePlanUpgradeCapabilities($plan, $catalogPlan);
+        }
+        // Old purchases have no compute-preset host snapshot. Repair it before
+        // rendering the native detail contract so the upgrade dialog can show
+        // the current selection and calculate a non-zero price.
+        ComputePresetConfig::ensureHostSelection(
+            (int)$context['host']['id'],
+            (int)$context['product']['id'],
+            $selectionPlan
+        );
         $delivery = $context['delivery'];
         $hostName = trim((string)($context['product']['name'] ?? ''));
         if ($hostName === '') {
@@ -54,6 +67,30 @@ final class ControlService
         $location = trim((string)($plan['location'] ?? ''));
         $bw = $this->bandwidthValue($plan['bandwidth'] ?? '');
         $image = $this->systemImage();
+        $cpu = (string)($plan['cpu'] ?? '');
+        $memory = (string)($plan['memory'] ?? '');
+        if (isset($service['compute']) && is_array($service['compute'])) {
+            if (isset($service['compute']['cores']) && is_int($service['compute']['cores'])) {
+                $cpu = $service['compute']['cores'] . ' 核';
+            }
+            if (isset($service['compute']['memory_gb']) && is_int($service['compute']['memory_gb'])) {
+                $memory = $service['compute']['memory_gb'] . ' GB';
+            }
+        }
+        $currentCores = isset($service['compute']['cores']) && is_int($service['compute']['cores'])
+            ? $service['compute']['cores'] : $this->leadingInteger($cpu);
+        $currentMemoryGb = isset($service['compute']['memory_gb'])
+            && is_int($service['compute']['memory_gb'])
+            ? $service['compute']['memory_gb'] : $this->leadingInteger($memory);
+        $upgradeOptions = $provisioned && $currentCores > 0 && $currentMemoryGb > 0
+            ? ComputePresetConfig::upgradePackageOptions(
+                (int)$context['product']['id'],
+                $plan,
+                $currentCores,
+                $currentMemoryGb
+            )
+            : [];
+        $hasUpgradeOptions = $upgradeOptions !== [];
         return [
             'order_id' => (int)$context['host']['order_id'],
             'domain' => $hostName,
@@ -66,16 +103,18 @@ final class ControlService
             'model_config' => [
                 'id' => 1,
                 'name' => (string)($plan['name'] ?? ''),
-                'cpu' => (string)($plan['cpu'] ?? ''),
+                'cpu' => $cpu,
                 'cpu_param' => '',
-                'memory' => (string)($plan['memory'] ?? ''),
+                'memory' => $memory,
                 'disk' => (string)($plan['disk'] ?? ''),
                 'gpu' => '',
-                'optional_memory' => [],
+                'optional_memory' => $upgradeOptions,
                 'optional_disk' => [],
                 'optional_gpu' => [],
-                'leave_memory' => 0,
-                'max_memory_num' => 0,
+                'leave_memory' => $hasUpgradeOptions ? 1 : 0,
+                'mem_max_num' => $hasUpgradeOptions ? 1 : 0,
+                'mem_max' => $hasUpgradeOptions ? 1 : 0,
+                'max_memory_num' => $hasUpgradeOptions ? 1 : 0,
                 'max_disk_num' => 0,
                 'max_gpu_num' => 0,
             ],
@@ -166,21 +205,20 @@ final class ControlService
         if (in_array($service['status'], ['failed', 'terminated'], true)) {
             throw new \DomainException('该上游服务已失败或终止，不能绑定');
         }
-        if ((string)$service['status'] !== 'active' && (string)$service['status'] !== 'grace'
-            && $entered !== $existingServiceId) {
+        $newBinding = $entered !== $existingServiceId;
+        if ($newBinding && (string)$service['status'] !== 'active') {
             throw new \DomainException('该上游服务尚未开通完成，不能绑定');
         }
         if ((int)($service['expires_at'] ?? 0) < 1) {
             throw new \DomainException('该上游服务缺少有效期');
         }
         $this->assertServiceAvailable($hostId, $entered);
-        $credentials = $client->credentials($entered);
-        if ((string)($credentials['service_id'] ?? '') !== $entered) {
-            throw new \DomainException('上游连接资料与服务编号不一致');
-        }
-        $connection = $this->connection($service, $credentials);
-
-        if ($entered !== $existingServiceId) {
+        if ($newBinding) {
+            $credentials = $client->credentials($entered);
+            if ((string)($credentials['service_id'] ?? '') !== $entered) {
+                throw new \DomainException('上游连接资料与服务编号不一致');
+            }
+            $connection = $this->connection($service, $credentials);
             $this->bindManual(
                 $host,
                 $product,
@@ -196,7 +234,7 @@ final class ControlService
         RenewalRuntime::reconcileHost((int)$hostId);
         $this->cacheService($hostId, $service, 10);
         $context = $this->context((int)$hostId, (int)$host['client_id']);
-        $this->refreshCredentials($context);
+        $this->refreshCredentials($context, $service);
         $detail = $this->detail((int)$hostId, (int)$host['client_id']);
         $additional = trim((string)$detail['additional_ip']);
         return [
@@ -650,18 +688,23 @@ final class ControlService
 
     public function emptyFlow()
     {
-        return [
-            // Temporary native placeholder until the upstream traffic API is available.
-            // Numeric values stay zero so IDCsmart treats the flow as unlimited and
-            // does not trigger limits or suspend the instance.
-            'total' => '100%',
-            'used' => '0%',
-            'leave' => '100%',
-            'reset_flow_date' => '--',
-            'total_num' => 0,
-            'used_num' => 0,
-            'base_flow' => 0,
-        ];
+        return TrafficFlow::unavailable();
+    }
+
+    public function flow($hostId, $clientId)
+    {
+        $context = $this->context($hostId, $clientId, true);
+        if (empty($context['operation'])
+            || $context['operation']['state'] !== 'delivered'
+            || (string)$context['service_id'] === '') {
+            return TrafficFlow::unavailable();
+        }
+        try {
+            $service = $this->service($context, 10);
+            return TrafficFlow::fromSummary($service['traffic'] ?? null);
+        } catch (\Throwable $e) {
+            return TrafficFlow::unavailable();
+        }
     }
 
     private function context($hostId, $clientId, $allowIncomplete = false)
@@ -875,7 +918,7 @@ final class ControlService
             && in_array($row['operation'], ['reset_password', 'reinstall'], true)
             && $context['delivery']) {
             try {
-                $this->refreshCredentials($context);
+                $this->refreshCredentials($context, $this->service($context, 2));
             } catch (\Throwable $e) {
                 // The task is already complete; keep status polling available if
                 // the new credentials need a short additional propagation delay.
@@ -883,8 +926,14 @@ final class ControlService
         }
     }
 
-    private function refreshCredentials(array $context)
+    private function refreshCredentials(array $context, array $service = null)
     {
+        if ($service === null) {
+            $service = $this->service($context, 2);
+        }
+        if ((string)($service['status'] ?? '') !== 'active') {
+            return false;
+        }
         $credentials = $context['client']->credentials($context['service_id']);
         $password = (string)($credentials['password'] ?? '');
         $delivery = $context['delivery'];
@@ -927,12 +976,21 @@ final class ControlService
                 $port,
                 $username,
                 $nativePassword,
-                $now
+                $now,
+                [
+                    'image_icon' => (string)$this->systemImage()['icon'],
+                    'image_name' => (string)$this->systemImage()['name'],
+                    'power_status' => $this->powerStatus($service),
+                    'area' => trim((string)($context['plan']['location'] ?? '')),
+                    'city' => '',
+                    'country_id' => 0,
+                ]
             );
         } else {
             Db::name('host_addition')->where('host_id', (int)$context['host']['id'])
                 ->update(['port' => $port, 'update_time' => $now]);
         }
+        return true;
     }
 
     private function powerStatus(array $service)
@@ -959,6 +1017,16 @@ final class ControlService
             return $match[1];
         }
         return (string)$bandwidth;
+    }
+
+    private function leadingInteger($value)
+    {
+        if (!is_string($value)
+            || !preg_match('/(\d+)/', $value, $matches)
+            || (int)$matches[1] < 1) {
+            return 0;
+        }
+        return (int)$matches[1];
     }
 
     private function countryIso($location)

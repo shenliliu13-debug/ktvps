@@ -67,6 +67,15 @@ class PurchaseService
                 || strtoupper((string)($plan['currency'] ?? '')) !== $currency) {
                 throw new \DomainException('上游套餐快照无效或币种不一致');
             }
+            $computePreset = ComputePresetConfig::resolveSelection(
+                $hostId,
+                (int)$product['id'],
+                $plan,
+                $host['base_config_options'] ?? null
+            );
+            if ($computePreset !== null) {
+                $plan['_landcloud_compute_preset'] = $computePreset;
+            }
             $periodDays = (int)$mapping['period_days'];
             if ($periodDays < 1) {
                 $periodDays = (int)$mapping['billing_months'] * 30;
@@ -114,7 +123,8 @@ class PurchaseService
                 throw new \DomainException('订单状态已变化');
             }
             $snapshots = $this->table('purchase')->where('order_id', $orderId)->lock(true)->select()->toArray();
-            foreach ($snapshots as $snapshot) {
+            foreach ($snapshots as &$snapshot) {
+                $snapshot = $this->hydrateSnapshot($snapshot);
                 list($host, $item) = $this->authority($snapshot, true);
                 if ((int)$host['client_id'] !== (int)$order['client_id']
                     || (int)$item['client_id'] !== (int)$order['client_id']
@@ -122,6 +132,7 @@ class PurchaseService
                     throw new \DomainException('产品付款子项异常');
                 }
             }
+            unset($snapshot);
             return count($snapshots);
         });
     }
@@ -130,7 +141,8 @@ class PurchaseService
     public function paid($orderId)
     {
         $rows = $this->table('purchase')->where('order_id', (int)$orderId)->select()->toArray();
-        foreach ($rows as $snapshot) {
+        foreach ($rows as &$snapshot) {
+            $snapshot = $this->hydrateSnapshot($snapshot);
             Db::transaction(function () use ($snapshot) {
                 $operation = $this->table('operation')->where('host_id', (int)$snapshot['host_id'])->lock(true)->find();
                 if ($operation) {
@@ -166,6 +178,7 @@ class PurchaseService
                     ]);
             });
         }
+        unset($snapshot);
         return count($rows);
     }
 
@@ -175,11 +188,19 @@ class PurchaseService
         if (!$row) {
             throw new \DomainException('缺少付款前采购快照，禁止自动采购');
         }
+        return $this->hydrateSnapshot($row);
+    }
+
+    private function hydrateSnapshot(array $row)
+    {
         $plan = json_decode((string)$row['plan_snapshot'], true);
         if (!is_array($plan)) {
             throw new \DomainException('采购快照无效');
         }
+        $computePreset = $plan['_landcloud_compute_preset'] ?? null;
+        unset($plan['_landcloud_compute_preset']);
         $row['plan'] = $plan;
+        $row['compute_preset'] = $computePreset;
         return $row;
     }
 
@@ -193,6 +214,10 @@ class PurchaseService
         if (!$order || !$host || !$product || !$mapping) {
             throw new \DomainException('订单、产品或上游映射不存在');
         }
+        ComputePresetConfig::validatePresetSnapshot(
+            is_array($snapshot['plan'] ?? null) ? $snapshot['plan'] : [],
+            $snapshot['compute_preset'] ?? null
+        );
         $expectedStatus = $beforePayment ? 'Unpaid' : 'Paid';
         if ($order['status'] !== $expectedStatus
             || (!$beforePayment && $this->compare($order['amount_unpaid'], '0.00') !== 0)
@@ -312,6 +337,12 @@ class PurchaseService
                 $this->hold($hostId, 'manual_review', 'UPSTREAM_PLAN_CHANGED');
                 return;
             }
+            try {
+                ComputePresetConfig::validatePresetSnapshot($plan, $snapshot['compute_preset'] ?? null);
+            } catch (\Throwable $e) {
+                $this->hold($hostId, 'manual_review', 'UPSTREAM_COMPUTE_PRESET_CHANGED');
+                return;
+            }
             if (!$plan['purchase_enabled']) {
                 $this->hold($hostId, 'ready', 'UPSTREAM_SALES_PAUSED', 600);
                 return;
@@ -357,7 +388,10 @@ class PurchaseService
             try {
                 $order = $gateway->createOrder($resolved, (string)$operation['external_no']);
                 if (strtoupper((string)$order['currency']) !== $snapshot['currency']
-                    || (int)$order['amount_cents'] !== (int)$snapshot['upstream_initial_price_cents']) {
+                    || (int)$order['amount_cents'] !== ComputePresetConfig::upstreamAmountCents(
+                        $snapshot['plan'],
+                        $snapshot['compute_preset'] ?? null
+                    )) {
                     $this->recordAccepted($hostId, $token, $order, 'manual_review', 'UPSTREAM_AMOUNT_CHANGED');
                     return;
                 }
@@ -619,7 +653,15 @@ class PurchaseService
                 $connection['port'],
                 $connection['username'],
                 $connection['password'],
-                $now
+                $now,
+                [
+                    'image_icon' => (string)PresetSystem::image()['icon'],
+                    'image_name' => (string)PresetSystem::image()['name'],
+                    'power_status' => (string)($service['power_state'] ?? '') === 'stopped' ? 'off' : 'on',
+                    'area' => trim((string)($snapshot['plan']['location'] ?? '')),
+                    'city' => '',
+                    'country_id' => 0,
+                ]
             );
             $this->table('operation')->where('host_id', (int)$hostId)->update([
                 'state' => 'delivered',

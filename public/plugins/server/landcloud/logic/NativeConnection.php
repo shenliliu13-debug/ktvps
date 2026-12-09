@@ -6,7 +6,7 @@ use think\facade\Db;
 /** Writes only verified connection fields to IDCsmart's native product tables. */
 final class NativeConnection
 {
-    public static function write($hostId, $ip, $port, $username, $password, $now = null)
+    public static function write($hostId, $ip, $port, $username, $password, $now = null, array $native = [])
     {
         $hostId = (int)$hostId;
         $port = (int)$port;
@@ -35,6 +35,11 @@ final class NativeConnection
             'port' => $port,
             'update_time' => $now,
         ];
+        foreach (['image_icon', 'image_name', 'power_status', 'area', 'city', 'country_id'] as $field) {
+            if (array_key_exists($field, $native)) {
+                $addition[$field] = $native[$field];
+            }
+        }
         if (Db::name('host_addition')->where('host_id', $hostId)->find()) {
             Db::name('host_addition')->where('host_id', $hostId)->update($addition);
         } else {

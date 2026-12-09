@@ -111,7 +111,9 @@ class CloudController
 
     public function flow()
     {
-        return $this->success((new ControlService())->emptyFlow());
+        return $this->run(function (ControlService $service, $hostId, $clientId) {
+            return $service->flow($hostId, $clientId);
+        });
     }
 
     public function log()

@@ -137,10 +137,63 @@ class Schema
                 PRIMARY KEY (`host_id`),
                 KEY `service_id` (`service_id`),
                 KEY `due_state` (`state`,`next_at`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE TABLE IF NOT EXISTS `{$prefix}module_landcloud_upgrade` (
+                `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+                `host_id` INT UNSIGNED NOT NULL,
+                `client_id` INT UNSIGNED NOT NULL,
+                `product_id` INT UNSIGNED NOT NULL,
+                `server_id` INT UNSIGNED NOT NULL,
+                `order_id` INT UNSIGNED NOT NULL,
+                `native_upgrade_id` INT UNSIGNED NOT NULL,
+                `service_id` VARCHAR(96) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                `configoption_id` INT UNSIGNED NOT NULL,
+                `configoption_sub_id` INT UNSIGNED NOT NULL,
+                `preset_id` VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                `quote_hash` CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                `quote_payload` TEXT NOT NULL,
+                `pricing_payload` TEXT NOT NULL,
+                `from_cores` INT UNSIGNED NOT NULL,
+                `from_memory_gb` INT UNSIGNED NOT NULL,
+                `to_cores` INT UNSIGNED NOT NULL,
+                `to_memory_gb` INT UNSIGNED NOT NULL,
+                `monthly_delta_cents` BIGINT UNSIGNED NOT NULL,
+                `period_delta_cents` BIGINT UNSIGNED NOT NULL,
+                `upstream_due_cents` BIGINT UNSIGNED NOT NULL,
+                `remaining_days` INT UNSIGNED NOT NULL,
+                `total_days` INT UNSIGNED NOT NULL,
+                `renewal_price_after_cents` BIGINT UNSIGNED NOT NULL,
+                `requires_force_stop` TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
+                `customer_due` DECIMAL(12,2) NOT NULL,
+                `customer_renew_price` DECIMAL(12,4) NOT NULL,
+                `before_first_payment_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                `before_renew_amount` DECIMAL(12,4) NOT NULL DEFAULT 0.0000,
+                `before_base_price` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                `before_base_renew_amount` DECIMAL(12,4) NOT NULL DEFAULT 0.0000,
+                `request_key` VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                `upstream_request_id` VARCHAR(96) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+                `upstream_task_id` VARCHAR(96) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+                `state` VARCHAR(24) NOT NULL,
+                `attempts` INT UNSIGNED NOT NULL DEFAULT 0,
+                `polls` INT UNSIGNED NOT NULL DEFAULT 0,
+                `next_at` INT UNSIGNED NOT NULL DEFAULT 0,
+                `lease_token` CHAR(32) NOT NULL DEFAULT '',
+                `lease_until` INT UNSIGNED NOT NULL DEFAULT 0,
+                `last_code` VARCHAR(48) NOT NULL DEFAULT '',
+                `error_reference` VARCHAR(120) NOT NULL DEFAULT '',
+                `created_at` INT UNSIGNED NOT NULL,
+                `submitted_at` INT UNSIGNED NOT NULL DEFAULT 0,
+                `updated_at` INT UNSIGNED NOT NULL,
+                PRIMARY KEY (`id`),
+                UNIQUE KEY `order_id` (`order_id`),
+                UNIQUE KEY `request_key` (`request_key`),
+                KEY `host_state` (`host_id`,`state`),
+                KEY `due_state` (`state`,`next_at`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"];
         foreach ($statements as $sql) {
             Db::execute($sql);
         }
         NativeProductFactory::backfillPresetSystems();
+        NativeProductFactory::backfillComputePresetOptions();
     }
 }

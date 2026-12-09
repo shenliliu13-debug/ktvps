@@ -617,7 +617,13 @@
       packageCell.appendChild(upstreamName);
       tr.appendChild(packageCell);
 
-      cell(tr, [plan.cpu, plan.memory, plan.disk, plan.bandwidth].filter(Boolean).join(' / '));
+      var specs = [plan.cpu, plan.memory, plan.disk, plan.bandwidth, plan.traffic].filter(Boolean);
+      if (plan.compute_preset_count > 0) {
+        specs.push('购买配置 ' + plan.compute_preset_count + ' 种');
+      } else if (plan.compute_upgrade_enabled) {
+        specs.push('支持配置升级');
+      }
+      cell(tr, specs.join(' / '));
       cell(tr, plan.period);
       cell(
         tr,
@@ -667,12 +673,17 @@
       tr.appendChild(stateCell);
 
       rows.appendChild(tr);
-      state.rows.push({
+      var row = {
         plan: plan,
         tr: tr,
         checkbox: checkbox,
         name: nameInput,
-        price: priceInput
+        price: priceInput,
+        pricing: null
+      };
+      state.rows.push(row);
+      priceInput.addEventListener('input', function () {
+        row.pricing = null;
       });
       checkbox.addEventListener('change', updateSelection);
     });
@@ -757,7 +768,7 @@
       }
       var price = percent ? base * (1 + markup / 100) : base + markup;
       updates.push({
-        input: row.price,
+        row: row,
         price: (Math.round((price + Number.EPSILON) * 100) / 100).toFixed(2)
       });
     });
@@ -767,7 +778,11 @@
       return;
     }
     updates.forEach(function (update) {
-      update.input.value = update.price;
+      update.row.price.value = update.price;
+      update.row.pricing = {
+        mode: percent ? 'percent' : 'fixed',
+        value: markup
+      };
     });
     message(
       '已将 ' + (percent ? markup + '% 加价' : (state.currency || 'CNY') + ' ' + markup + ' 固定加价')
@@ -848,11 +863,16 @@
       if (!/^(0|[1-9][0-9]{0,5})(\.[0-9]{1,2})?$/.test(price) || Number(price) <= 0) {
         throw new Error('“' + name + '”的本站售价需大于 0，且最多两位小数');
       }
-      return {
+      var payload = {
         plan_id: row.plan.id,
         name: name,
         sale_price: price
       };
+      if (row.pricing) {
+        payload.pricing_mode = row.pricing.mode;
+        payload.pricing_value = row.pricing.value;
+      }
+      return payload;
     });
   }
 
