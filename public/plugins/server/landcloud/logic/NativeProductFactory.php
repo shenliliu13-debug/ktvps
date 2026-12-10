@@ -158,9 +158,26 @@ final class NativeProductFactory
 
     public static function backfillPresetSystems()
     {
-        $productIds = Db::name('module_landcloud_product')->column('product_id');
+        $productIds = array_values(array_unique(array_filter(
+            array_map('intval', (array)Db::name('module_landcloud_product')->column('product_id')),
+            function ($productId) {
+                return $productId > 0;
+            }
+        )));
+        if (!$productIds) {
+            return 0;
+        }
+        $existing = array_fill_keys(
+            array_map('intval', (array)Db::name('product')->whereIn('id', $productIds)->column('id')),
+            true
+        );
         $updated = 0;
         foreach ($productIds as $productId) {
+            // Product deletion does not always remove the module mapping. Never
+            // let a stale mapping prevent the whole module from initializing.
+            if (!isset($existing[(int)$productId])) {
+                continue;
+            }
             try {
                 if (self::ensurePresetSystem((int)$productId)) {
                     $updated++;
