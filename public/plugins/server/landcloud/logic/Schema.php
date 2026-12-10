@@ -189,11 +189,38 @@ class Schema
                 UNIQUE KEY `request_key` (`request_key`),
                 KEY `host_state` (`host_id`,`state`),
                 KEY `due_state` (`state`,`next_at`)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"];
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            self::stockSyncSql()];
         foreach ($statements as $sql) {
             Db::execute($sql);
         }
         NativeProductFactory::backfillPresetSystems();
         NativeProductFactory::backfillComputePresetOptions();
+    }
+
+    public static function installStockSyncTable()
+    {
+        Db::execute(self::stockSyncSql());
+    }
+
+    private static function stockSyncSql()
+    {
+        $prefix = self::prefix();
+        return "CREATE TABLE IF NOT EXISTS `{$prefix}module_landcloud_stock_sync` (
+            `id` TINYINT UNSIGNED NOT NULL,
+            `state` VARCHAR(24) NOT NULL DEFAULT 'never',
+            `last_started_at` INT UNSIGNED NOT NULL DEFAULT 0,
+            `last_finished_at` INT UNSIGNED NOT NULL DEFAULT 0,
+            `last_success_at` INT UNSIGNED NOT NULL DEFAULT 0,
+            `run_count` INT UNSIGNED NOT NULL DEFAULT 0,
+            `server_count` INT UNSIGNED NOT NULL DEFAULT 0,
+            `product_count` INT UNSIGNED NOT NULL DEFAULT 0,
+            `updated_count` INT UNSIGNED NOT NULL DEFAULT 0,
+            `failed_count` INT UNSIGNED NOT NULL DEFAULT 0,
+            `message` VARCHAR(500) NOT NULL DEFAULT '',
+            `created_at` INT UNSIGNED NOT NULL DEFAULT 0,
+            `updated_at` INT UNSIGNED NOT NULL DEFAULT 0,
+            PRIMARY KEY (`id`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
     }
 }

@@ -349,6 +349,10 @@
   border-color: #dfe7f2;
 }
 
+.lc-stock-sync-card {
+  border-color: #dfe7f2;
+}
+
 .lc-update-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(150px, 1fr));
@@ -372,6 +376,36 @@
 
 .lc-update-grid strong {
   font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.lc-stock-sync-grid {
+  grid-template-columns: repeat(3, minmax(150px, 1fr));
+}
+
+.lc-stock-sync-command {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) auto;
+  gap: 10px 12px;
+  align-items: center;
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--lc-soft);
+}
+
+.lc-stock-sync-command small {
+  grid-column: 1 / -1;
+  color: var(--lc-muted);
+}
+
+.lc-stock-sync-command code {
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--lc-line);
+  border-radius: 7px;
+  background: #fff;
+  color: #344054;
   overflow-wrap: anywhere;
 }
 
@@ -485,6 +519,10 @@
   .lc-expiry-actions { align-items: stretch; flex-direction: column; }
   .lc-expiry-actions .lc-button { width: 100%; }
   .lc-update-grid { grid-template-columns: 1fr; }
+  .lc-stock-sync-grid { grid-template-columns: 1fr; }
+  .lc-stock-sync-command { grid-template-columns: 1fr; }
+  .lc-stock-sync-command small { grid-column: auto; }
+  .lc-stock-sync-command .lc-button { width: 100%; }
   .lc-update-actions { align-items: stretch; flex-direction: column; }
   .lc-update-actions .lc-button { width: 100%; }
   .lc-manual-update-controls { grid-template-columns: 1fr; }

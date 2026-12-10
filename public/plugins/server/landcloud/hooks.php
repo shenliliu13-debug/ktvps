@@ -3,6 +3,8 @@ use server\landcloud\logic\PurchaseRuntime;
 use server\landcloud\logic\RenewalRuntime;
 use server\landcloud\logic\NativeMenuBinding;
 use server\landcloud\logic\UpgradeRuntime;
+use server\landcloud\logic\StockSync;
+use server\landcloud\logic\ProductListStockDisplay;
 use server\landcloud\logic\Version;
 use server\landcloud\logic\ComputePresetConfig;
 use think\facade\Db;
@@ -33,9 +35,13 @@ add_hook('five_minute_cron', function ($param) {
     } catch (\Throwable $e) {
         // Menu repair must not block purchase or renewal processing.
     }
+    StockSync::cron();
     PurchaseRuntime::cron();
     RenewalRuntime::cron();
     UpgradeRuntime::cron();
+});
+add_hook('after_product_list', function ($param) {
+    ProductListStockDisplay::apply($param);
 });
 add_hook('clientarea_index', function () {
     try {

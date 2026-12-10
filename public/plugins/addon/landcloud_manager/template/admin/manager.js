@@ -51,6 +51,20 @@
   var updateFilename = el('update-filename');
   var updateUpload = el('update-upload');
   var updateUploadStatus = el('update-upload-status');
+  var stockSyncState = el('stock-sync-state');
+  var stockSyncMessage = el('stock-sync-message');
+  var stockSyncLast = el('stock-sync-last');
+  var stockSyncNext = el('stock-sync-next');
+  var stockSyncServers = el('stock-sync-servers');
+  var stockSyncProducts = el('stock-sync-products');
+  var stockSyncUpdated = el('stock-sync-updated');
+  var stockSyncFailed = el('stock-sync-failed');
+  var stockSyncSchedule = el('stock-sync-schedule');
+  var stockSyncCommand = el('stock-sync-command');
+  var stockSyncCopy = el('stock-sync-copy');
+  var stockSyncRun = el('stock-sync-run');
+  var stockSyncRefresh = el('stock-sync-refresh');
+  var stockSyncCommandText = '';
 
   el('server-settings').href = '/' + adminRoot + '/server.htm';
 
@@ -164,6 +178,103 @@
   function updateMessage(text, kind) {
     updateStatus.textContent = text;
     updateStatus.className = 'lc-status' + (kind ? ' is-' + kind : '');
+  }
+
+  function stockMessage(text, kind) {
+    stockSyncMessage.textContent = text;
+    stockSyncMessage.className = 'lc-status' + (kind ? ' is-' + kind : '');
+  }
+
+  function formatStockTime(seconds) {
+    var value = Number(seconds || 0);
+    if (!value) return '尚未同步';
+    return new Date(value * 1000).toLocaleString('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      hour12: false
+    });
+  }
+
+  function renderStockSync(data) {
+    var stateName = String(data.state || 'never');
+    stockSyncState.textContent = data.state_label || '状态未知';
+    stockSyncState.className = 'lc-tag '
+      + (data.healthy ? 'is-good' : (stateName === 'running' ? 'is-warn' : 'is-bad'));
+    stockMessage(data.message || '库存同步状态未知', data.healthy ? 'success' : 'error');
+    stockSyncLast.textContent = formatStockTime(data.last_finished_at || data.last_started_at);
+    stockSyncNext.textContent = Number(data.next_schedule_at || 0)
+      ? formatStockTime(data.next_schedule_at)
+      : '等待首次同步';
+    stockSyncServers.textContent = String(Number(data.server_count || 0));
+    stockSyncProducts.textContent = String(Number(data.scanned_product_count || 0));
+    stockSyncUpdated.textContent = String(Number(data.updated_count || 0));
+    stockSyncFailed.textContent = String(Number(data.failed_count || 0));
+    stockSyncSchedule.textContent = data.schedule_label
+      || '跟随 IDCsmart 原生 think cron，模块每 15 分钟最多同步一次';
+    stockSyncCommandText = data.command || '';
+    stockSyncCommand.textContent = stockSyncCommandText || '未生成执行命令';
+    stockSyncCopy.disabled = !stockSyncCommandText;
+  }
+
+  function loadStockSyncStatus(manual) {
+    if (manual) {
+      stockSyncRefresh.disabled = true;
+      stockSyncRefresh.textContent = '刷新中…';
+    }
+    return api('stock-sync/status').then(renderStockSync).catch(function (error) {
+      stockSyncState.textContent = '读取失败';
+      stockSyncState.className = 'lc-tag is-bad';
+      stockMessage(errorMessage(error), 'error');
+    }).finally(function () {
+      stockSyncRefresh.disabled = false;
+      stockSyncRefresh.textContent = '刷新状态';
+    });
+  }
+
+  function runStockSync() {
+    stockSyncRun.disabled = true;
+    stockSyncRefresh.disabled = true;
+    stockSyncRun.textContent = '同步中…';
+    stockSyncState.textContent = '正在同步';
+    stockSyncState.className = 'lc-tag is-warn';
+    stockMessage('正在从已启用接口刷新库存，请稍候…');
+    api('stock-sync/run', 'POST', {}).then(function (data) {
+      renderStockSync(data);
+    }).catch(function (error) {
+      stockSyncState.textContent = '同步失败';
+      stockSyncState.className = 'lc-tag is-bad';
+      stockMessage(errorMessage(error) + ' 原有库存已保留。', 'error');
+    }).finally(function () {
+      stockSyncRun.disabled = false;
+      stockSyncRefresh.disabled = false;
+      stockSyncRun.textContent = '立即同步库存';
+    });
+  }
+
+  function copyStockCommand() {
+    if (!stockSyncCommandText) return;
+    var done = function () {
+      stockSyncCopy.textContent = '已复制';
+      window.setTimeout(function () { stockSyncCopy.textContent = '复制命令'; }, 1400);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(stockSyncCommandText).then(done).catch(function () {
+        stockMessage('复制失败，请手动选择命令文本。', 'error');
+      });
+      return;
+    }
+    var area = document.createElement('textarea');
+    area.value = stockSyncCommandText;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    try {
+      document.execCommand('copy');
+      done();
+    } catch (error) {
+      stockMessage('复制失败，请手动选择命令文本。', 'error');
+    }
+    document.body.removeChild(area);
   }
 
   function formatUpdateTime(seconds) {
@@ -969,9 +1080,15 @@
       : '仅超级管理员可操作，安装包最大 50 MB。';
   });
   updateUpload.addEventListener('click', uploadUpdate);
-  loadOptions().catch(function (error) {
+  stockSyncRun.addEventListener('click', runStockSync);
+  stockSyncRefresh.addEventListener('click', function () { loadStockSyncStatus(true); });
+  stockSyncCopy.addEventListener('click', copyStockCommand);
+  loadOptions().then(function () {
+    loadStockSyncStatus(false);
+  }, function (error) {
     queryButton.hidden = true;
     message(errorMessage(error), 'error');
+    loadStockSyncStatus(false);
   });
   checkUpdates(false);
   window.setInterval(function () {
