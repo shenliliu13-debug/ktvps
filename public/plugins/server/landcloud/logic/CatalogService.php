@@ -87,9 +87,13 @@ class CatalogService
         ];
     }
 
-    public function import(array $items, $productGroupId)
+    public function import(array $items, $productGroupId, $menuId = 0)
     {
         $productGroupId = (int)$productGroupId;
+        $menuId = is_scalar($menuId) ? (int)$menuId : -1;
+        if ($menuId < 0) {
+            throw new \InvalidArgumentException('请选择会员中心菜单');
+        }
         $group = Db::name('product_group')
             ->where('id', $productGroupId)
             ->where('parent_id', '>', 0)
@@ -133,8 +137,9 @@ class CatalogService
             ];
         }
 
-        return Db::transaction(function () use ($selected, $productGroupId) {
+        return Db::transaction(function () use ($selected, $productGroupId, $menuId) {
             $results = [];
+            $productIdsToAssign = [];
             $nativeServerId = NativeProductFactory::commonServerId();
             foreach ($selected as $entry) {
                 $plan = $entry['plan'];
@@ -152,7 +157,7 @@ class CatalogService
                             || (int)$product['rel_id'] !== $nativeServerId) {
                             throw new \DomainException('已有映射对应的商品不再是通用原生商品，请删除旧映射后重新导入');
                         }
-                        NativeMenuBinding::attach((int)$product['id']);
+                        $productIdsToAssign[] = (int)$product['id'];
                         NativeProductFactory::ensurePresetSystem((int)$product['id']);
                         $oldPlan = json_decode((string)$mapping['plan_snapshot'], true);
                         $storedPlan = ComputePresetConfig::withPricingMetadata(
@@ -240,7 +245,7 @@ class CatalogService
                     'imported_at' => $now,
                     'updated_at' => $now,
                 ]);
-                NativeMenuBinding::attach($productId);
+                $productIdsToAssign[] = (int)$productId;
                 $results[] = [
                     'action' => 'created',
                     'plan_id' => $plan['id'],
@@ -248,6 +253,7 @@ class CatalogService
                     'product_name' => $entry['name'],
                 ];
             }
+            $menuBinding = NativeMenuBinding::assignMany($productIdsToAssign, $menuId);
             return [
                 'items' => $results,
                 'created_count' => count(array_filter($results, function ($row) {
@@ -256,6 +262,7 @@ class CatalogService
                 'existing_count' => count(array_filter($results, function ($row) {
                     return $row['action'] === 'existing';
                 })),
+                'menu' => $menuBinding['menu'],
             ];
         });
     }

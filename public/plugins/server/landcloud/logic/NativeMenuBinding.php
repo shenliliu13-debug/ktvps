@@ -4,133 +4,164 @@ namespace server\landcloud\logic;
 use think\facade\Db;
 
 /**
- * Keeps imported products attached to IDCsmart's native mf_dcim client menu.
+ * Binds imported products to a native idcsmart_common customer menu.
  *
- * Products are sold through idcsmart_common, while paid hosts use the KT
- * supplier server ID. The native DCIM list accepts either module, so it is the
- * correct customer entry for the imported product both before and after
- * fulfilment.
+ * The IDCsmart navigation editor filters products by the selected menu's
+ * module. Imported KT products therefore must never be attached to mf_dcim.
  */
 final class NativeMenuBinding
 {
-    const MODULE = 'mf_dcim';
+    const MODULE = MenuBindingRules::MODULE;
 
     public static function attach($productId)
     {
-        $productId = (int)$productId;
-        if ($productId < 1) {
-            throw new \InvalidArgumentException('商品 ID 无效');
-        }
-        $product = Db::name('product')->where('id', $productId)->find();
-        if (!$product || (int)$product['hidden'] === 1) {
-            return false;
-        }
-
-        $menu = self::visibleMenu();
-        if (!$menu) {
-            self::createMenu([$productId]);
-            return true;
-        }
-
-        return self::appendToMenu($menu, [$productId]) > 0;
+        return self::assignMany([$productId], 0);
     }
 
     public static function attachMany(array $productIds)
     {
-        $productIds = self::normalizeProductIds($productIds);
+        return self::assignMany($productIds, 0);
+    }
+
+    public static function assignMany(array $productIds, $menuId)
+    {
+        Schema::installProductMenuTable();
+        $productIds = MenuBindingRules::normalizeProductIds($productIds);
         if (!$productIds) {
-            return false;
+            throw new \InvalidArgumentException('请选择要关联的商品');
         }
 
-        $menu = self::visibleMenu();
-        if (!$menu) {
-            self::createMenu($productIds);
-            return true;
+        $validProductIds = self::validProductIds($productIds);
+        if (count($validProductIds) !== count($productIds)) {
+            throw new \DomainException('部分商品已删除、隐藏或不再是通用原生商品');
         }
 
-        return self::appendToMenu($menu, $productIds) > 0;
+        $menu = self::resolveMenu($menuId);
+        $changed = self::appendToMenu($menu, $validProductIds);
+        self::saveMappings($validProductIds, (int)$menu['id']);
+        $changed += self::detachFromOtherMenus((int)$menu['id'], $validProductIds);
+
+        return [
+            'menu' => self::menuPayload($menu),
+            'product_ids' => $validProductIds,
+            'changed' => $changed,
+        ];
+    }
+
+    public static function availableMenus()
+    {
+        $menus = Db::name('menu')
+            ->alias('m')
+            ->leftJoin('menu p', 'p.id=m.parent_id')
+            ->where('m.type', 'home')
+            ->where('m.menu_type', 'module')
+            ->where('m.is_show', 1)
+            ->field('m.id,m.name,m.type,m.menu_type,m.module,m.is_show,m.parent_id,m.product_id,p.name parent_name')
+            ->order('m.parent_id', 'asc')
+            ->order('m.order', 'asc')
+            ->select()
+            ->toArray();
+        $menus = array_values(array_filter($menus, function ($menu) {
+            return MenuBindingRules::isEligibleMenu($menu, true);
+        }));
+        return array_map(function ($menu) {
+            $payload = self::menuPayload($menu);
+            $payload['product_count'] = count(MenuBindingRules::decodeProductIds($menu['product_id'] ?? ''));
+            return $payload;
+        }, $menus);
     }
 
     /**
-     * Reattaches every valid imported product after the native navigation is
-     * saved. This is a local database repair and never calls the supplier.
+     * Restores every managed product to its persisted native menu after the
+     * navigation editor saves or removes a menu. Supplier APIs are never used.
      */
     public static function repair()
     {
-        $commonServerId = NativeProductFactory::commonServerId(false);
-        if ($commonServerId < 1) {
-            return 0;
-        }
-
-        $productIds = self::normalizeProductIds(
+        Schema::installProductMenuTable();
+        $productIds = MenuBindingRules::normalizeProductIds(
             Db::name('module_landcloud_product')->column('product_id')
         );
-        if (!$productIds) {
-            return 0;
-        }
-
-        $validProductIds = Db::name('product')
-            ->whereIn('id', $productIds)
-            ->where('type', 'server')
-            ->where('rel_id', $commonServerId)
-            ->where('hidden', 0)
-            ->column('id');
-        $validProductIds = self::normalizeProductIds($validProductIds);
+        $validProductIds = self::validProductIds($productIds);
         if (!$validProductIds) {
             return 0;
         }
 
-        $menu = self::visibleMenu();
-        if (!$menu) {
-            return 0;
+        $groups = [];
+        $defaultMenu = null;
+        foreach ($validProductIds as $productId) {
+            $mapping = Db::name('module_landcloud_product_menu')
+                ->where('product_id', (int)$productId)
+                ->find();
+            $menu = $mapping
+                ? Db::name('menu')->where('id', (int)$mapping['menu_id'])->find()
+                : null;
+            if (!$menu || !MenuBindingRules::isEligibleMenu($menu, false)) {
+                if ($defaultMenu === null) {
+                    $defaultMenu = self::resolveMenu(0);
+                }
+                $menu = $defaultMenu;
+                self::saveMappings([(int)$productId], (int)$menu['id']);
+            }
+            $menuId = (int)$menu['id'];
+            if (!isset($groups[$menuId])) {
+                $groups[$menuId] = [
+                    'menu' => $menu,
+                    'product_ids' => [],
+                ];
+            }
+            $groups[$menuId]['product_ids'][] = (int)$productId;
         }
 
-        return self::appendToMenu($menu, $validProductIds);
+        $changed = 0;
+        foreach ($groups as $group) {
+            $changed += self::appendToMenu($group['menu'], $group['product_ids']);
+            $changed += self::detachFromOtherMenus(
+                (int)$group['menu']['id'],
+                $group['product_ids']
+            );
+        }
+        return $changed;
     }
 
-    private static function visibleMenu()
+    private static function resolveMenu($menuId)
     {
-        return Db::name('menu')
+        $menuId = (int)$menuId;
+        if ($menuId > 0) {
+            $menu = Db::name('menu')->where('id', $menuId)->find();
+            if (!$menu || !MenuBindingRules::isEligibleMenu($menu, true)) {
+                throw new \InvalidArgumentException('请选择可用的会员中心菜单');
+            }
+            return $menu;
+        }
+
+        $menus = Db::name('menu')
             ->where('type', 'home')
             ->where('menu_type', 'module')
-            ->where('module', self::MODULE)
-            ->where('is_show', 1)
+            ->where('name', MenuBindingRules::DEFAULT_MENU_NAME)
             ->order('id', 'asc')
-            ->find();
+            ->select()
+            ->toArray();
+        foreach ($menus as $menu) {
+            if (MenuBindingRules::isEligibleMenu($menu, false)) {
+                return $menu;
+            }
+        }
+        return self::createDefaultMenu();
     }
 
-    private static function appendToMenu(array $menu, array $productIds)
+    private static function createDefaultMenu()
     {
-        $requestedProductIds = self::normalizeProductIds($productIds);
-        $existingProductIds = json_decode((string)$menu['product_id'], true);
-        if (!is_array($existingProductIds)) {
-            $existingProductIds = [];
-        }
-        $existingProductIds = self::normalizeProductIds($existingProductIds);
-        $newProductIds = array_values(array_diff($requestedProductIds, $existingProductIds));
-        if (!$newProductIds) {
-            return 0;
-        }
-        $existingProductIds = array_merge($existingProductIds, $newProductIds);
-        Db::name('menu')->where('id', (int)$menu['id'])->update([
-            'product_id' => json_encode($existingProductIds),
-        ]);
-        return count($newProductIds);
-    }
-
-    private static function createMenu(array $productIds)
-    {
-        Db::name('menu')->insert([
+        $id = Db::name('menu')->insertGetId([
             'type' => 'home',
             'menu_type' => 'module',
-            'name' => '云服务器',
+            'name' => MenuBindingRules::DEFAULT_MENU_NAME,
             'language' => '[]',
             'url' => '',
             'icon' => 'icon-a-6',
             'nav_id' => 0,
             'parent_id' => 0,
             'module' => self::MODULE,
-            'product_id' => json_encode(self::normalizeProductIds($productIds)),
+            'product_id' => '[]',
             'order' => ((int)Db::name('menu')->where('type', 'home')->max('order')) + 1,
             'create_time' => time(),
             'second_reminder' => 0,
@@ -141,14 +172,105 @@ final class NativeMenuBinding
             'is_show' => 1,
             'select_field' => '',
         ]);
+        $menu = Db::name('menu')->where('id', (int)$id)->find();
+        if (!$menu) {
+            throw new \RuntimeException('创建会员中心菜单失败');
+        }
+        return $menu;
     }
 
-    private static function normalizeProductIds(array $productIds)
+    private static function appendToMenu(array $menu, array $productIds)
     {
-        $productIds = array_map('intval', $productIds);
-        $productIds = array_filter($productIds, function ($productId) {
-            return $productId > 0;
-        });
-        return array_values(array_unique($productIds));
+        $existing = MenuBindingRules::decodeProductIds($menu['product_id'] ?? '');
+        $merged = MenuBindingRules::mergeProductIds($existing, $productIds);
+        if ($merged === $existing) {
+            return 0;
+        }
+        Db::name('menu')->where('id', (int)$menu['id'])->update([
+            'product_id' => json_encode($merged),
+        ]);
+        return count(array_diff($merged, $existing));
+    }
+
+    private static function detachFromOtherMenus($targetMenuId, array $productIds)
+    {
+        $menus = Db::name('menu')
+            ->where('type', 'home')
+            ->where('menu_type', 'module')
+            ->select()
+            ->toArray();
+        $changed = 0;
+        foreach ($menus as $menu) {
+            if ((int)$menu['id'] === (int)$targetMenuId) {
+                continue;
+            }
+            $existing = MenuBindingRules::decodeProductIds($menu['product_id'] ?? '');
+            $remaining = MenuBindingRules::withoutProductIds($existing, $productIds);
+            if ($remaining === $existing) {
+                continue;
+            }
+            Db::name('menu')->where('id', (int)$menu['id'])->update([
+                'product_id' => json_encode($remaining),
+            ]);
+            $changed += count($existing) - count($remaining);
+        }
+        return $changed;
+    }
+
+    private static function saveMappings(array $productIds, $menuId)
+    {
+        $now = time();
+        foreach ($productIds as $productId) {
+            $mapping = Db::name('module_landcloud_product_menu')
+                ->where('product_id', (int)$productId)
+                ->find();
+            if ($mapping) {
+                if ((int)$mapping['menu_id'] !== (int)$menuId) {
+                    Db::name('module_landcloud_product_menu')
+                        ->where('product_id', (int)$productId)
+                        ->update([
+                            'menu_id' => (int)$menuId,
+                            'updated_at' => $now,
+                        ]);
+                }
+                continue;
+            }
+            Db::name('module_landcloud_product_menu')->insert([
+                'product_id' => (int)$productId,
+                'menu_id' => (int)$menuId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+    }
+
+    private static function validProductIds(array $productIds)
+    {
+        $productIds = MenuBindingRules::normalizeProductIds($productIds);
+        if (!$productIds) {
+            return [];
+        }
+        $commonServerId = NativeProductFactory::commonServerId(false);
+        if ($commonServerId < 1) {
+            return [];
+        }
+        return MenuBindingRules::normalizeProductIds(
+            Db::name('product')
+                ->whereIn('id', $productIds)
+                ->where('type', 'server')
+                ->where('rel_id', $commonServerId)
+                ->where('hidden', 0)
+                ->column('id')
+        );
+    }
+
+    private static function menuPayload(array $menu)
+    {
+        return [
+            'id' => (int)$menu['id'],
+            'name' => (string)$menu['name'],
+            'parent_id' => (int)($menu['parent_id'] ?? 0),
+            'parent_name' => (string)($menu['parent_name'] ?? ''),
+        ];
     }
 }

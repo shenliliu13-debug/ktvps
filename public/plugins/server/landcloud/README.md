@@ -10,7 +10,8 @@
 - 服务端查询 LandCloud 套餐。
 - 查询 IDCsmart 普通二级商品分组。
 - 创建 IDCsmart 原生服务器商品并绑定 `idcsmart_common`。
-- 导入的商品自动登记到原生 `mf_dcim` 客户菜单，付款后主机切换到 KT 接口也不会从产品列表消失。
+- 导入时可选择已有会员中心菜单，或新建“云服务器”菜单；只允许绑定兼容的 `idcsmart_common` 模块菜单。
+- 导入商品会从错误的 `mf_dcim` 菜单移除，并保存商品与会员中心菜单的独立映射；导航保存后五分钟任务会自动恢复。
 - 上游“接口 ID + 套餐 ID”唯一映射，重复导入返回已有商品。
 - 默认对客商品名只使用地区和规格，可导入前修改。
 - 导入时设置本站售价和原生计费周期。
@@ -87,6 +88,7 @@ LANDCLOUD_UPDATE_GITHUB_TOKEN=github_pat_xxx
 - `module_landcloud_delivery`：已交付的 IP、SSH 地址和加密密码。
 - `module_landcloud_renewal`：每笔原生续费子项的持久状态、幂等键、上游请求/任务标识和到期时间快照。
 - `module_landcloud_upgrade`：每笔原生配置升级的报价、金额、付款快照、幂等键和上游任务状态。
+- `module_landcloud_product_menu`：原生商品与会员中心菜单的持久映射，防止导航保存后错误丢失或串到其它模块。
 
 ## 当前边界
 

@@ -52,6 +52,7 @@ Route::group(DIR_ADMIN . '/v1/landcloud', function () {
     $host = '\\server\\landcloud\\controller\\admin\\CloudController@';
     Route::post('initialize', $catalog . 'initializeSchema');
     Route::get('options', $catalog . 'options');
+    Route::get('menus', $catalog . 'menus');
     Route::get('server/:server_id/groups', $catalog . 'groups');
     Route::get('server/:server_id/plans', $catalog . 'plans');
     Route::post('server/:server_id/import', $catalog . 'import');

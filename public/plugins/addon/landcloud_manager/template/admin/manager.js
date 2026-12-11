@@ -10,6 +10,7 @@
     currency: '',
     plans: [],
     upstreamGroups: [],
+    menus: [],
     rows: [],
     groupsLoadedFor: 0,
     expiryBusy: false,
@@ -23,6 +24,7 @@
   var queryButton = el('query');
   var upstreamGroupSelect = el('upstream-group-select');
   var groupSelect = el('group-select');
+  var menuSelect = el('menu-select');
   var bulkPricing = el('bulk-pricing');
   var pricingMode = el('pricing-mode');
   var markupValue = el('markup-value');
@@ -632,6 +634,37 @@
     message('请选择供应商。');
   }
 
+  function renderMenus(menus, preferredId) {
+    state.menus = Array.isArray(menus) ? menus : [];
+    menuSelect.textContent = '';
+    option(menuSelect, '', '请选择会员中心菜单');
+    option(menuSelect, '0', '新建“云服务器”菜单');
+    state.menus.forEach(function (menu) {
+      option(
+        menuSelect,
+        menu.id,
+        (menu.parent_name ? menu.parent_name + ' / ' : '')
+          + menu.name + ' (#' + menu.id + ') · 已关联 '
+          + Number(menu.product_count || 0) + ' 件'
+      );
+    });
+    if (preferredId !== null && preferredId !== undefined
+      && Array.prototype.some.call(menuSelect.options, function (item) {
+        return item.value === String(preferredId);
+      })) {
+      menuSelect.value = String(preferredId);
+    }
+    menuSelect.disabled = false;
+    updateSelection();
+  }
+
+  function loadMenus(preferredId) {
+    return api('menus').then(function (menus) {
+      renderMenus(menus, preferredId);
+      return menus;
+    });
+  }
+
   function loadGroups(serverId) {
     if (state.groupsLoadedFor === serverId) return Promise.resolve();
     groupSelect.disabled = true;
@@ -911,7 +944,9 @@
     el('selection-summary').textContent = selected.length
       ? '已选 ' + selected.length + ' 个套餐'
       : '尚未选择套餐';
-    importButton.disabled = !selected.length || !Number(groupSelect.value || 0);
+    importButton.disabled = !selected.length
+      || !Number(groupSelect.value || 0)
+      || menuSelect.value === '';
     applyPricing.disabled = !selected.length;
   }
 
@@ -923,6 +958,7 @@
       state.currency = data.currency_code || '';
       el('currency').textContent = state.currency || '币种未设置';
       renderServers(data.servers || []);
+      renderMenus(data.menus || []);
     });
   }
 
@@ -989,8 +1025,14 @@
 
   function importSelected() {
     var groupId = Number(groupSelect.value || 0);
+    var menuValue = menuSelect.value;
+    var menuId = Number(menuValue || 0);
     if (!groupId) {
       message('请选择导入到哪个二级商品分组。', 'error');
+      return;
+    }
+    if (menuValue === '' || !Number.isInteger(menuId) || menuId < 0) {
+      message('请选择会员中心菜单，或选择新建“云服务器”菜单。', 'error');
       return;
     }
     var items;
@@ -1005,9 +1047,11 @@
     }
     setBusy(importButton, true, '导入中…', '确认导入');
     groupSelect.disabled = true;
+    menuSelect.disabled = true;
     message('正在创建 IDCsmart 原生商品…');
     api('server/' + state.serverId + '/import', 'POST', {
       product_group_id: groupId,
+      menu_id: menuId,
       items: items
     }).then(function (data) {
       resultCard.hidden = false;
@@ -1022,8 +1066,13 @@
         productConfigLink(line, item.product_id, '编辑规格');
         resultBox.appendChild(line);
       });
-      var completion = '导入完成：新建 ' + data.created_count + ' 件，已有 ' + data.existing_count + ' 件。';
-      return queryPlans(true).then(function () {
+      var completion = '导入完成：新建 ' + data.created_count + ' 件，已有 '
+        + data.existing_count + ' 件；已关联会员中心菜单“'
+        + ((data.menu && data.menu.name) || '云服务器') + '”。';
+      return Promise.all([
+        queryPlans(true),
+        loadMenus(data.menu ? data.menu.id : menuId)
+      ]).then(function () {
         message(completion, 'success');
       }).catch(function () {
         message(completion + ' 已导入商品保持不变，刷新列表失败，请重新查询。', 'success');
@@ -1032,6 +1081,7 @@
       message(errorMessage(error), 'error');
     }).finally(function () {
       groupSelect.disabled = false;
+      menuSelect.disabled = false;
       setBusy(importButton, false, '', '确认导入');
       updateSelection();
     });
@@ -1051,6 +1101,7 @@
   });
   upstreamGroupSelect.addEventListener('change', renderSelectedGroupPlans);
   groupSelect.addEventListener('change', updateSelection);
+  menuSelect.addEventListener('change', updateSelection);
   pricingMode.addEventListener('change', updatePricingControl);
   applyPricing.addEventListener('click', applySelectedPricing);
   selectAll.addEventListener('change', function () {

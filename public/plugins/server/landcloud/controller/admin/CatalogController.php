@@ -3,6 +3,7 @@ namespace server\landcloud\controller\admin;
 
 use app\event\controller\BaseController;
 use server\landcloud\logic\CatalogService;
+use server\landcloud\logic\NativeMenuBinding;
 use server\landcloud\logic\Schema;
 use server\landcloud\logic\Version;
 use think\facade\Db;
@@ -57,7 +58,15 @@ class CatalogController extends BaseController
                     ->order('id', 'asc')
                     ->select()
                     ->toArray(),
+                'menus' => NativeMenuBinding::availableMenus(),
             ];
+        });
+    }
+
+    public function menus()
+    {
+        return $this->respond(function () {
+            return NativeMenuBinding::availableMenus();
         });
     }
 
@@ -93,7 +102,8 @@ class CatalogController extends BaseController
             }
             return (new CatalogService($this->serverId()))->import(
                 $items,
-                $this->request->param('product_group_id')
+                $this->request->param('product_group_id'),
+                $this->request->param('menu_id', 0)
             );
         });
     }

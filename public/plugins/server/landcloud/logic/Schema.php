@@ -190,17 +190,37 @@ class Schema
                 KEY `host_state` (`host_id`,`state`),
                 KEY `due_state` (`state`,`next_at`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            self::productMenuSql(),
             self::stockSyncSql()];
         foreach ($statements as $sql) {
             Db::execute($sql);
         }
         NativeProductFactory::backfillPresetSystems();
         NativeProductFactory::backfillComputePresetOptions();
+        NativeMenuBinding::repair();
     }
 
     public static function installStockSyncTable()
     {
         Db::execute(self::stockSyncSql());
+    }
+
+    public static function installProductMenuTable()
+    {
+        Db::execute(self::productMenuSql());
+    }
+
+    private static function productMenuSql()
+    {
+        $prefix = self::prefix();
+        return "CREATE TABLE IF NOT EXISTS `{$prefix}module_landcloud_product_menu` (
+            `product_id` INT UNSIGNED NOT NULL,
+            `menu_id` INT UNSIGNED NOT NULL,
+            `created_at` INT UNSIGNED NOT NULL,
+            `updated_at` INT UNSIGNED NOT NULL,
+            PRIMARY KEY (`product_id`),
+            KEY `menu_id` (`menu_id`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
     }
 
     private static function stockSyncSql()

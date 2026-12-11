@@ -98,8 +98,8 @@
   margin-top: 20px;
 }
 
-.lc-target-row.lc-target-row-three {
-  grid-template-columns: repeat(2, minmax(260px, 1fr)) auto;
+.lc-target-row.lc-target-row-four {
+  grid-template-columns: repeat(3, minmax(220px, 1fr)) auto;
 }
 
 .lc-query-row label,
@@ -512,7 +512,7 @@
   .lc-import-heading { flex-direction: column; }
   .lc-query-row,
   .lc-target-row,
-  .lc-target-row.lc-target-row-three { grid-template-columns: 1fr; }
+  .lc-target-row.lc-target-row-four { grid-template-columns: 1fr; }
   .lc-bulk-pricing { grid-template-columns: 1fr; }
   .lc-query-row .lc-button { width: 100%; }
   .lc-bulk-pricing .lc-button { width: 100%; }
