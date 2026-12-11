@@ -3,8 +3,10 @@ declare(strict_types=1);
 
 namespace {
     use server\landcloud\logic\MenuBindingRules;
+    use server\landcloud\logic\Version;
 
     require __DIR__ . '/../public/plugins/server/landcloud/logic/MenuBindingRules.php';
+    require __DIR__ . '/../public/plugins/server/landcloud/logic/Version.php';
 
     function check($condition, $message)
     {
@@ -60,6 +62,18 @@ namespace {
     check(
         $remaining === [5, 111],
         'Managed product IDs were not removed from another menu'
+    );
+
+    $index = file_get_contents(
+        __DIR__ . '/../public/plugins/addon/landcloud_manager/template/admin/index.html'
+    );
+    check(
+        strpos($index, 'manager.css?v=' . Version::CURRENT) !== false,
+        'The admin stylesheet cache key is not tied to the current version'
+    );
+    check(
+        strpos($index, 'manager.js?v=' . Version::CURRENT) !== false,
+        'The admin script cache key is not tied to the current version'
     );
 
     echo "LandCloud menu binding tests passed\n";
