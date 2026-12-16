@@ -5,6 +5,61 @@ use think\facade\Db;
 
 class Schema
 {
+    private static $requiredColumns = [
+        'module_landcloud_product' => [
+            'id', 'server_id', 'plan_id', 'product_id', 'plan_snapshot', 'currency',
+            'upstream_initial_price_cents', 'upstream_renewal_price_cents', 'billing_months',
+            'period_days', 'imported_at', 'updated_at',
+        ],
+        'module_landcloud_purchase' => [
+            'host_id', 'order_id', 'item_id', 'product_id', 'client_id', 'server_id',
+            'plan_id', 'plan_snapshot', 'currency', 'period_days', 'unit_price',
+            'upstream_initial_price_cents', 'create_time',
+        ],
+        'module_landcloud_operation' => [
+            'host_id', 'item_id', 'external_no', 'upstream_order_id', 'upstream_service_id',
+            'upstream_task_id', 'state', 'attempts', 'polls', 'next_at', 'lease_token',
+            'lease_until', 'last_code', 'error_reference', 'created_at', 'submitted_at',
+            'updated_at',
+        ],
+        'module_landcloud_delivery' => [
+            'host_id', 'server_id', 'upstream_service_id', 'ip', 'port', 'username',
+            'password_encrypted', 'addresses', 'delivery_note', 'activated_at', 'expires_at',
+        ],
+        'module_landcloud_renewal' => [
+            'id', 'host_id', 'client_id', 'order_id', 'item_id', 'native_renew_id',
+            'request_key', 'upstream_service_id', 'upstream_request_id', 'upstream_task_id',
+            'payload', 'before_expiry', 'expected_expiry', 'state', 'attempts', 'polls',
+            'submitted_at', 'lease_token', 'lease_until', 'next_at', 'last_code',
+            'error_reference', 'created_at', 'updated_at',
+        ],
+        'module_landcloud_control' => [
+            'host_id', 'service_id', 'operation', 'request_id', 'task_id', 'state',
+            'last_code', 'next_at', 'updated_at',
+        ],
+        'module_landcloud_upgrade' => [
+            'id', 'host_id', 'client_id', 'product_id', 'server_id', 'order_id',
+            'native_upgrade_id', 'service_id', 'configoption_id', 'configoption_sub_id',
+            'preset_id', 'quote_hash', 'quote_payload', 'pricing_payload', 'from_cores',
+            'from_memory_gb', 'to_cores', 'to_memory_gb', 'monthly_delta_cents',
+            'period_delta_cents', 'upstream_due_cents', 'remaining_days', 'total_days',
+            'renewal_price_after_cents', 'requires_force_stop', 'customer_due',
+            'customer_renew_price', 'before_first_payment_amount', 'before_renew_amount',
+            'before_base_price', 'before_base_renew_amount', 'request_key',
+            'upstream_request_id', 'upstream_task_id', 'state', 'attempts', 'polls',
+            'next_at', 'lease_token', 'lease_until', 'last_code', 'error_reference',
+            'created_at', 'submitted_at', 'updated_at',
+        ],
+        'module_landcloud_product_menu' => [
+            'product_id', 'menu_id', 'created_at', 'updated_at',
+        ],
+        'module_landcloud_stock_sync' => [
+            'id', 'state', 'last_started_at', 'last_finished_at', 'last_success_at',
+            'run_count', 'server_count', 'product_count', 'updated_count', 'failed_count',
+            'message', 'created_at', 'updated_at',
+        ],
+    ];
+
     private static function prefix()
     {
         $prefix = Db::connect()->getConfig('prefix');
@@ -198,6 +253,38 @@ class Schema
         NativeProductFactory::backfillPresetSystems();
         NativeProductFactory::backfillComputePresetOptions();
         NativeMenuBinding::repair();
+    }
+
+    /**
+     * Verify the complete module-owned schema after migration.
+     *
+     * Plugin versions may only be registered after this check succeeds. The
+     * prefix is validated above and all table names come from this class, so
+     * they cannot be influenced by request input.
+     */
+    public static function assertReady()
+    {
+        $prefix = self::prefix();
+        foreach (self::$requiredColumns as $table => $expectedColumns) {
+            $rows = Db::query('SHOW COLUMNS FROM `' . $prefix . $table . '`');
+            if (!is_array($rows)) {
+                throw new \RuntimeException('模块数据结构校验失败');
+            }
+            $actualColumns = [];
+            foreach ($rows as $row) {
+                if (is_object($row) && method_exists($row, 'toArray')) {
+                    $row = $row->toArray();
+                }
+                if (is_array($row) && isset($row['Field'])) {
+                    $actualColumns[(string)$row['Field']] = true;
+                }
+            }
+            foreach ($expectedColumns as $column) {
+                if (!isset($actualColumns[$column])) {
+                    throw new \RuntimeException('模块数据结构不完整：' . $table . '.' . $column);
+                }
+            }
+        }
     }
 
     public static function installStockSyncTable()

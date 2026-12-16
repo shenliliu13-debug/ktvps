@@ -43,6 +43,7 @@ class Landcloud
     public function upgrade($version = '')
     {
         Schema::install();
+        Schema::assertReady();
         return true;
     }
 

@@ -7,7 +7,16 @@ use server\landcloud\logic\StockSync;
 use server\landcloud\logic\ProductListStockDisplay;
 use server\landcloud\logic\Version;
 use server\landcloud\logic\ComputePresetConfig;
+use server\landcloud\logic\PluginVersionSync;
 use think\facade\Db;
+
+// The bundled updater replaces files outside PluginModel. Repair historical
+// registrations on the first request that loads this version of the module.
+try {
+    PluginVersionSync::repairIfNeeded();
+} catch (\Throwable $e) {
+    error_log('KT plugin database version self-heal deferred');
+}
 
 add_hook('after_host_create', function ($param) {
     PurchaseRuntime::created((int)($param['id'] ?? 0));

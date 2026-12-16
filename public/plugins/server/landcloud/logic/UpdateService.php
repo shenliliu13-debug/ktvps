@@ -436,7 +436,9 @@ class UpdateService
     private static function installPackageLocked($zipPath, $package, $root, $runtime)
     {
         $stage = $runtime . 'stage-' . $package['version'] . '-' . bin2hex(random_bytes(4));
-        $backup = $runtime . 'backup-' . date('YmdHis');
+        // A suffix keeps two successful installs in the same second from
+        // sharing a backup directory (important for repeated ZIP installs).
+        $backup = $runtime . 'backup-' . date('YmdHis') . '-' . bin2hex(random_bytes(3));
         $backupReady = false;
         try {
             if (!mkdir($stage, 0750, true)) {
@@ -467,6 +469,7 @@ class UpdateService
                 }
                 self::copyTree($new, $live);
             }
+            self::registerInstalledVersion($root, $package['version']);
             self::invalidateCaches($root);
             self::pruneBackups($runtime, self::BACKUP_KEEP);
             return [
@@ -493,6 +496,34 @@ class UpdateService
             throw $e;
         } finally {
             self::removeTree($stage);
+        }
+    }
+
+    /**
+     * Load the newly installed class explicitly. The old updater is already
+     * loaded in this PHP request and therefore cannot pick up its replacement
+     * automatically. An explicit require lets v0.8.5 (or another old updater)
+     * register the new version during the same upgrade request.
+     */
+    private static function registerInstalledVersion($root, $version)
+    {
+        $file = $root . 'public' . DIRECTORY_SEPARATOR . 'plugins'
+            . DIRECTORY_SEPARATOR . 'server' . DIRECTORY_SEPARATOR . 'landcloud'
+            . DIRECTORY_SEPARATOR . 'logic' . DIRECTORY_SEPARATOR . 'PluginVersionSync.php';
+        if (!is_file($file)) {
+            throw new \DomainException('安装包缺少插件版本同步组件');
+        }
+        $class = '\\server\\landcloud\\logic\\PluginVersionSync';
+        if (!class_exists($class, false)) {
+            require_once $file;
+        }
+        if (!class_exists($class, false) || !method_exists($class, 'synchronize')) {
+            throw new \DomainException('插件版本同步组件加载失败');
+        }
+        try {
+            call_user_func([$class, 'synchronize'], $version, $root);
+        } catch (\Throwable $e) {
+            throw new \DomainException('模块升级登记未完成，当前模块已回滚', 0, $e);
         }
     }
 
@@ -727,7 +758,7 @@ class UpdateService
         $backups = [];
         foreach ($entries as $entry) {
             $name = (string)$entry;
-            if (!preg_match('/^backup-[0-9]{14}$/D', $name)) {
+            if (!preg_match('/^backup-(?:[0-9]{14}|[0-9]{14}-[a-f0-9]{6})$/D', $name)) {
                 continue;
             }
             $path = $runtime . DIRECTORY_SEPARATOR . $name;
@@ -760,7 +791,7 @@ class UpdateService
             $name = (string)$entry;
             $isStage = preg_match('/^stage-' . $version . '-[a-f0-9]{8}$/D', $name) === 1;
             $isPackage = preg_match('/^package-' . $version . '\.zip$/D', $name) === 1;
-            $isBackup = preg_match('/^backup-[0-9]{14}$/D', $name) === 1;
+            $isBackup = preg_match('/^backup-(?:[0-9]{14}|[0-9]{14}-[a-f0-9]{6})$/D', $name) === 1;
             if (!$isStage && !$isPackage && !$isBackup) {
                 continue;
             }
